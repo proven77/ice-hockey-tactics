@@ -52,6 +52,29 @@ input { accent-color: #ffca65; }
 #contact-zoom { width: 100%; max-width: 480px; display: block; margin-top: 8px; background: #101619; }
 #contact-zoom[data-active="true"], #shot[data-contact="true"] { cursor: crosshair; }
 #reviewed-target { margin-top: 8px; }
+.archive-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px; margin-bottom: 18px; border: 1px solid #405158; border-radius: 11px; }
+.archive-bar p { font-size: 14px; margin: 5px 0 0; }
+.archive-bar h2 { margin: 0; }
+#archive-error { color: #ffc18c; flex-basis: 100%; }
+select, textarea, input[type="text"] { font: inherit; color: inherit; background: #101619; border: 1px solid #53696f; border-radius: 5px; padding: 7px; max-width: 100%; }
+#human-panel { border-top: 1px solid #405158; margin-top: 16px; padding-top: 12px; }
+#human-panel h3 { font-size: 15px; margin: 14px 0 6px; }
+#human-panel textarea { display: block; width: 100%; resize: vertical; }
+#repair-zoom { width: 100%; height: auto; display: block; margin-top: 8px; background: #101619; }
+#failure-reasons { border: 1px solid #405158; margin: 12px 0; }
+#failure-reasons label { display: inline-block; margin-right: 10px; }
+.human-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+#engineering-status { color: #9ed9c2; }
+#human-status, #human-save-status { color: #ffcf75; }
+.human-card { border: 1px solid #405158; border-radius: 11px; background: #171f23; padding: 16px; }
+.human-card p { font-size: 14px; line-height: 1.6; margin: 0; }
+#human-panel label { display: block; font-size: 14px; margin: 8px 0; }
+.human-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.output { position: sticky; bottom: 0; z-index: 5; padding: 12px 0; background: #101619f5; border-top: 1px solid #34444a; }
+.archive-bar { position: sticky; top: 0; z-index: 6; background: #101619; }
+#shot { scroll-margin-top: 130px; }
 @media (max-width: 840px) {
   .workbench { grid-template-columns: minmax(0, 1fr); }
+  .human-columns { grid-template-columns: minmax(0, 1fr); }
+  .archive-bar { position: static; }
 }

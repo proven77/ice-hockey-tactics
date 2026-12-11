@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "results": [
+    {"id": "frame150-new-0", "frame": 150, "label": "開闊冰面 A", "report": "output-videos/whatif-defense-step5-4/release-live-cold/frame150/new-0/report.json"},
+    {"id": "frame150-new-1", "frame": 150, "label": "開闊冰面 B", "report": "output-videos/whatif-defense-step5-4/release-live-cold/frame150/new-1/report.json"},
+    {"id": "frame592-new-0", "frame": 592, "label": "球門前 A", "report": "output-videos/whatif-defense-step5-4/release-live-cold/frame592/new-0/report.json"},
+    {"id": "frame592-new-1", "frame": 592, "label": "球門前 B", "report": "output-videos/whatif-defense-step5-4/release-live-cold/frame592/new-1/report.json"}
+  ]
+}

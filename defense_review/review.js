@@ -14,6 +14,7 @@ async function post(path, payload, signal) {
   if (!response.ok) {
     const failure = await response.json();
     const error = new Error(failure.error);
+    error.status = response.status;
     error.invalidPlacement = failure.invalid_placement === true;
     throw error;
   }
@@ -121,6 +122,9 @@ async function run() {
     revision: 0, target: data.source_m, drag: null, result: null, showResult: false,
     measurement: null, measurementError: "",
     pose: null, view: "original", contactMode: false, job: null, redrawBusy: false,
+    archive: null, archiveLoading: false, savingReview: false,
+    contactDraft: null,
+    reviewError: false,
   };
   const lane = byId("shot-lane");
   const suggest = byId("suggest");
@@ -132,6 +136,7 @@ async function run() {
   let queuedMeasurement = null;
   let contactSequence = 0;
   let contactRequest = Promise.resolve();
+  let catalogSequence = 0;
   const redrawStatus = (message) => { byId("redraw-status").textContent = message; };
 
   function activeResult() {
@@ -146,7 +151,8 @@ async function run() {
 
   function contactLabel(review) {
     const measurement = review?.contact_measurement;
-    const label = review?.status === "usable_for_position_demo" ? "位置展示可用（人工估計）" : "位置待確認";
+    const label = review?.reviewer?.startsWith("assistant") ? "assistant 接點估計，尚未使用者驗收"
+      : review?.status === "usable_for_position_demo" ? "接點估計符合門檻，整體品質另行驗收" : "位置待確認";
     return measurement ? `${label} · ${measurement.error_px.toFixed(2)} px / ${measurement.error_m.toFixed(3)} m · 標點估計 ±${measurement.annotation_uncertainty_px} px`
       : `${label} · 點選承重冰刀與冰面接點，並核對人物合理性；看不清時保留待確認。`;
   }
@@ -161,12 +167,164 @@ async function run() {
     canvas.dataset.active = state.contactMode;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(state.pose.bitmap, ...origin, 160, 80, 0, 0, 480, 240);
-    for (const [point, color] of [[state.pose.report.expected_contact_px, "#ffcf75"],
-      [state.pose.report.position_review?.contact_measurement?.frame_px, "#53f0d5"]]) {
+    for (const [point, color] of [[byId("show-target").checked ? state.pose.report.expected_contact_px : null, "#ffcf75"],
+      [state.archive ? state.contactDraft : state.pose.report.position_review?.contact_measurement?.frame_px, "#53f0d5"]]) {
       if (!point) continue;
       const [u, v] = point.map((c, i) => (c - origin[i]) * 3);
       ctx.strokeStyle = color; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(u - 7, v); ctx.lineTo(u + 7, v); ctx.moveTo(u, v - 7); ctx.lineTo(u, v + 7); ctx.stroke();
+    }
+  }
+
+  function fillHumanForm(snapshot) {
+    const review = snapshot.report.human_review;
+    byId("plausible").checked = review.person_and_contact_plausible;
+    byId("repair-quality").value = review.source_repair_quality;
+    byId("human-reviewer").value = review.reviewer;
+    byId("human-notes").value = review.notes;
+    byId("human-confirmed").checked = false;
+    for (const input of byId("failure-reasons").querySelectorAll("input")) input.checked = review.failure_reasons.includes(input.value);
+  }
+
+  function drawRepair() {
+    if (!state.archive || !state.pose) return;
+    const [x, y, right, bottom] = state.archive.repair_rect;
+    const width = right - x, height = bottom - y;
+    const canvas = byId("repair-zoom"), ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#101619"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(310 / width, 270 / height);
+    for (const [i, bitmap] of [original, state.pose.bitmap].entries()) {
+      ctx.drawImage(bitmap, x, y, width, height, i * 320 + (320 - width * scale) / 2, 25, width * scale, height * scale);
+      ctx.font = "14px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#edf2f1";
+      ctx.fillText(i ? "目前成圖" : "來源原圖", i * 320 + 8, 18);
+    }
+  }
+
+  function renderHumanStatus() {
+    const snapshot = state.archive;
+    const visible = !!snapshot && !state.reference && state.view === "pose";
+    byId("human-panel").hidden = !visible;
+    if (!visible) return;
+    const review = state.pose.report.human_review;
+    const decisions = {pending: "待人工驗收", accept: "採用", reject: "不採用", unclear: "待複核"};
+    byId("engineering-status").textContent = "自動檢查：保護區、目標區外與總編輯區外變更均為 0 px";
+    byId("estimate-status").textContent = snapshot.report.historical_position_review?.reviewer?.startsWith("assistant")
+      ? "歷史接點估計來源：assistant，與使用者驗收分開記錄。" : "既有生成報告：未包含使用者品質驗收。";
+    byId("human-status").textContent = state.reviewError ? "人工紀錄未同步，請處理下方儲存訊息"
+      : snapshot.review_test_mode
+      ? `自動化測試紀錄：${decisions[review.decision]}，不列入使用者驗收`
+      : `使用者驗收：${decisions[review.decision]}${review.updated_at ? ` · ${review.reviewer} · ${new Date(review.updated_at).toLocaleString()}` : ""}`;
+    const canAccept = review.contact_measurement?.status === "estimated_within_threshold" && byId("plausible").checked
+      && byId("repair-quality").value === "pass" && byId("human-confirmed").checked
+      && !byId("failure-reasons").querySelector("input:checked");
+    byId("human-accept").disabled = state.savingReview || state.reviewError || !canAccept;
+    for (const id of ["human-reject", "human-unclear"]) byId(id).disabled = state.savingReview || state.reviewError;
+    drawRepair();
+  }
+
+  async function refreshArchives() {
+    const sequence = ++catalogSequence;
+    try {
+      const response = await fetch("/archive");
+      if (!response.ok) throw new Error("無法讀取既有結果清單");
+      const catalog = await response.json();
+      if (sequence !== catalogSequence) return;
+      const select = byId("archive-select"), selected = select.value;
+      select.replaceChildren(new Option("選擇既有成圖", ""));
+      for (const entry of catalog.results) {
+        const decision = entry.user_accepted ? "使用者採用" : entry.human_review?.decision === "reject" ? "不採用"
+          : entry.human_review?.decision === "unclear" ? "待複核" : "待人工驗收";
+        const text = entry.available ? `${entry.label} · (${entry.target_m.map(v => v.toFixed(2)).join(", ")}) m · seed ${entry.seed} · ${decision}`
+          : `${entry.label} · 無法載入：${entry.error}`;
+        const option = new Option(text, entry.id);
+        option.disabled = !entry.available;
+        select.add(option);
+      }
+      select.value = selected;
+      byId("archive-load").disabled = !select.value;
+      byId("archive-summary").textContent = `${catalog.review_test_mode ? "自動化測試環境 · " : ""}第 ${data.frame} 幀 · ${catalog.results.filter(e => e.available).length} 張可核對 · 使用者採用 ${catalog.user_accepted_count} 張`;
+    } catch (error) { byId("archive-error").textContent = error.message; }
+  }
+
+  async function loadArchive(id) {
+    if (!id) return;
+    const revision = invalidate();
+    state.reference = false; state.selected = true; state.archiveLoading = true;
+    byId("archive-error").textContent = "";
+    update(); status("載入既有成圖與原始輸入中");
+    try {
+      const response = await fetch(`/archive/result?id=${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error((await response.json()).error);
+      const snapshot = await response.json();
+      if (revision !== state.revision) return;
+      const query = `id=${encodeURIComponent(id)}&binding=${snapshot.binding_hash}`;
+      const images = await Promise.allSettled(["image", "preview"].map(async kind => {
+        const response = await fetch(`/archive/${kind}?${query}`);
+        if (!response.ok) throw new Error((await response.json()).error);
+        const blob = await response.blob();
+        return {blob, bitmap: await createImageBitmap(blob)};
+      }));
+      if (images.some(result => result.status === "rejected") || revision !== state.revision) {
+        for (const result of images) if (result.status === "fulfilled") result.value.bitmap.close();
+        const failure = images.find(result => result.status === "rejected");
+        if (failure) throw failure.reason;
+        return;
+      }
+      applied?.bitmap.close();
+      applied = {...images[1].value, report: snapshot.preview_report};
+      state.result = applied;
+      state.pose = {...images[0].value, report: snapshot.report};
+      state.target = [...snapshot.report.target_m]; state.archive = snapshot;
+      state.contactDraft = snapshot.report.human_review.contact_measurement?.frame_px ?? null;
+      state.view = "pose"; state.showResult = true;
+      markers.checked = false; byId("show-target").checked = false;
+      fillHumanForm(snapshot);
+      status("既有成圖已載入，先檢查乾淨圖，再標記承重冰刀接點");
+      redrawStatus(`歷史結果 · seed ${snapshot.report.seed} · ${snapshot.report.image_sha256.slice(0, 12)}`);
+      byId("human-save-status").textContent = "接點與草稿會儲存；採用需按下明確的驗收決定。";
+      update();
+      shot.scrollIntoView({block: "start", behavior: "instant"});
+    } catch (error) {
+      if (revision === state.revision) { byId("archive-error").textContent = error.message; status(error.message, true); }
+    } finally {
+      if (revision === state.revision) { state.archiveLoading = false; update(); }
+    }
+  }
+
+  async function saveHuman(decision, point = state.contactDraft) {
+    const archive = state.archive, pose = state.pose, revision = state.revision;
+    if (!archive || !pose) return;
+    state.contactDraft = point;
+    const sequence = ++contactSequence;
+    const payload = {id: archive.entry.id, binding_hash: archive.binding_hash, decision, point,
+      plausible: byId("plausible").checked, repair_quality: byId("repair-quality").value,
+      failure_reasons: [...byId("failure-reasons").querySelectorAll("input:checked")].map(input => input.value),
+      reviewer: byId("human-reviewer").value, notes: byId("human-notes").value,
+      confirmed: byId("human-confirmed").checked};
+    if (decision === "pending") byId("human-confirmed").checked = false;
+    state.savingReview = true; state.reviewError = false;
+    byId("human-save-status").textContent = "儲存人工紀錄中…"; update();
+    const task = contactRequest.catch(() => {}).then(async () => {
+      if (revision !== state.revision || state.pose !== pose) return;
+      payload.revision = state.archive.report.human_review.revision;
+      const response = await post("/archive/review", payload);
+      const snapshot = await response.json();
+      if (revision !== state.revision || state.pose !== pose) return;
+      state.archive = snapshot; pose.report = snapshot.report;
+      if (sequence === contactSequence) byId("human-save-status").textContent = snapshot.review_test_mode
+        ? "已儲存自動化測試資料，不計入人工品質驗收。" : "已儲存；修改接點或檢查項目會重新回到待驗收。";
+    });
+    contactRequest = task;
+    try { await task; }
+    catch (error) {
+      if (revision === state.revision) {
+        state.reviewError = true;
+        byId("human-save-status").textContent = error.message + (error.status === 400
+          ? " 儲存未完成，請檢查欄位後再試。" : " 儲存未完成，請重新載入這張成圖。");
+      }
+    }
+    finally {
+      if (revision === state.revision && sequence === contactSequence) { state.savingReview = false; update(); refreshArchives(); }
     }
   }
 
@@ -276,7 +434,8 @@ async function run() {
     byId("pose-result").setAttribute("aria-pressed", state.view === "pose");
     byId("result").disabled = preview || !result;
     byId("pose-result").disabled = preview || !state.pose;
-    byId("redraw").disabled = preview || !result || !data.redraw?.supported || state.redrawBusy;
+    byId("redraw").disabled = preview || !result || !data.redraw?.supported || state.redrawBusy || !!state.archive || state.archiveLoading;
+    byId("redraw").title = state.archive ? "目前核對既有成圖；拖曳新位置後可重繪" : "產生目前落點的姿態圖";
     byId("redraw").textContent = state.redrawBusy ? "重繪處理中…" : "重繪 D1";
     byId("reviewed-target").hidden = preview || !data.redraw?.preset;
     byId("contact-panel").hidden = preview || state.view !== "pose" || !state.pose;
@@ -284,7 +443,8 @@ async function run() {
     shot.dataset.contact = state.contactMode && state.view === "pose";
     if (state.pose) byId("contact-status").textContent = contactLabel(state.pose.report.position_review);
     drawContact();
-    for (const id of ["save-clean", "save-annotated", "save-report"]) byId(id).disabled = preview || !result;
+    renderHumanStatus();
+    for (const id of ["save-clean", "save-annotated", "save-report"]) byId(id).disabled = preview || !result || state.savingReview || state.reviewError;
     saveAnimation.disabled = preview || !result || state.view === "original" || animationRequest !== null;
     saveAnimation.textContent = animationRequest ? "動畫匯出中…" : "戰術動畫 MP4";
     byId("reference").setAttribute("aria-pressed", preview);
@@ -312,6 +472,9 @@ async function run() {
     state.pose?.bitmap.close();
     state.pose = null;
     state.contactMode = false;
+    state.archive = null; state.archiveLoading = false; state.savingReview = false;
+    state.contactDraft = null;
+    state.reviewError = false;
     contactSequence += 1;
     byId("plausible").checked = false;
     state.view = "original";
@@ -476,6 +639,7 @@ async function run() {
   }
 
   async function saveContact(point) {
+    if (state.archive) return saveHuman("pending", point);
     const pose = state.pose;
     const revision = state.revision;
     if (!pose || state.view !== "pose") return;
@@ -602,12 +766,19 @@ async function run() {
     state.selected = true; state.target = [...data.redraw.preset.target_m]; apply(event.timeStamp);
   };
   byId("redraw").onclick = redraw;
+  byId("archive-select").onchange = () => { byId("archive-load").disabled = !byId("archive-select").value; };
+  byId("archive-load").onclick = () => loadArchive(byId("archive-select").value);
+  byId("show-target").onchange = update;
+  for (const id of ["repair-quality", "human-reviewer", "human-notes"]) byId(id).onchange = () => saveHuman("pending");
+  for (const input of byId("failure-reasons").querySelectorAll("input")) input.onchange = () => saveHuman("pending");
+  byId("human-confirmed").onchange = update;
+  for (const decision of ["accept", "reject", "unclear"]) byId("human-" + decision).onclick = () => saveHuman(decision);
   byId("original").onclick = () => { state.view = "original"; state.contactMode = false; update(); };
   byId("result").onclick = () => { state.view = "preview"; state.contactMode = false; update(); };
   byId("pose-result").onclick = () => { state.view = "pose"; update(); };
   byId("contact-mode").onclick = () => { state.contactMode = !state.contactMode; update(); };
   byId("contact-clear").onclick = () => { byId("plausible").checked = false; saveContact(null); };
-  byId("plausible").onchange = () => saveContact(state.pose?.report.position_review?.contact_measurement?.frame_px ?? null);
+  byId("plausible").onchange = () => state.archive ? saveHuman("pending") : saveContact(state.pose?.report.position_review?.contact_measurement?.frame_px ?? null);
   shot.onclick = event => {
     if (!state.contactMode || state.view !== "pose") return;
     const rect = shot.getBoundingClientRect();
@@ -682,6 +853,7 @@ async function run() {
     }, "image/png");
   };
   switchFrame(false);
+  refreshArchives();
 }
 
 run().catch(error => status(error.message, true));

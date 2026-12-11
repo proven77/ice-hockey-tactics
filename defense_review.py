@@ -47,11 +47,16 @@ class Review:
             "rink_corner_radius_m": RINK_CORNER_RADIUS_M,
         }
         self.redraw = None
+        self.archive = None
 
     def enable_redraw(self, cache_root=None, legacy_root=None):
         from review_redraw import RedrawQueue
         self.redraw = RedrawQueue(self, cache_root, legacy_root)
         self.metadata["redraw"] = self.redraw.metadata
+
+    def enable_archive(self, spec=None, storage=None, origin="user_manual_review"):
+        from review_archive import ReviewArchive
+        self.archive = ReviewArchive(self, spec=spec, storage=storage, origin=origin)
 
     def cached_background(self, path):
         report = json.loads((path / "report.json").read_text(encoding="utf-8"))
@@ -117,6 +122,29 @@ def handler(review):
 
         def do_GET(self):
             path = urlsplit(self.path)
+            if path.path.startswith("/archive") and review.archive:
+                from human_review import ReviewConflict
+                try:
+                    if path.path == "/archive":
+                        self.send_json(200, review.archive.catalog())
+                        return
+                    query = parse_qs(path.query)
+                    entry_id = query["id"][0]
+                    if path.path == "/archive/result":
+                        self.send_json(200, review.archive.snapshot(entry_id))
+                    elif path.path in ("/archive/image", "/archive/preview"):
+                        loaded = review.archive.load(entry_id)
+                        if loaded["binding_hash"] != query["binding"][0]:
+                            raise ReviewConflict("圖片或來源已變更，請重新載入")
+                        content = loaded["image_bytes"] if path.path == "/archive/image" else png(loaded["preview"])
+                        self.send_data(200, "image/png", content)
+                    else:
+                        self.send_error(404)
+                except ReviewConflict as exc:
+                    self.send_json(409, {"error": str(exc)})
+                except (KeyError, ValueError, TypeError, OSError, cv2.error) as exc:
+                    self.send_json(400, {"error": str(exc)})
+                return
             if path.path in ("/redraw/status", "/redraw/image") and review.redraw:
                 try:
                     job_id = parse_qs(path.query)["id"][0]
@@ -139,7 +167,7 @@ def handler(review):
                 return
             try:
                 length = int(self.headers.get("Content-Length", 0))
-                if not 0 < length <= 2048:
+                if not 0 < length <= 16384:
                     raise ValueError("請求大小不符")
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
@@ -159,6 +187,12 @@ def handler(review):
                     self.send_json(200, review.redraw.contact(payload))
                 elif self.path == "/redraw/cancel":
                     self.send_json(200, review.redraw.cancel(payload["id"]))
+                elif self.path == "/archive/review":
+                    from human_review import ReviewConflict
+                    try:
+                        self.send_json(200, review.archive.update(payload))
+                    except ReviewConflict as exc:
+                        self.send_json(409, {"error": str(exc)})
                 else:
                     self.send_error(404)
             except PlacementError as exc:
@@ -227,6 +261,8 @@ def main():
     parser.add_argument("--comfy-port", type=int, default=8191)
     parser.add_argument("--redraw-cache", type=Path, help="Persistent exact-target redraw cache")
     parser.add_argument("--redraw-run", type=Path, help="Experiment 5.3 reviewed candidate directory")
+    parser.add_argument("--archive-spec", type=Path, help="Existing result catalog for manual review")
+    parser.add_argument("--human-review-dir", type=Path, help="Image-bound human review records")
     args = parser.parse_args()
     try:
         case = json.loads(args.case.read_text(encoding="utf-8"))
@@ -239,6 +275,7 @@ def main():
             print(json.dumps(review.defense.measure(target), indent=2))
             return
         review.enable_redraw(args.redraw_cache, args.redraw_run)
+        review.enable_archive(args.archive_spec, args.human_review_dir)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler(review)) as server:
             server.prepare_lock = Lock()
             print(f"http://127.0.0.1:{server.server_port}", flush=True)

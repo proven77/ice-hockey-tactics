@@ -16,6 +16,12 @@
       <button id="keyframe" aria-pressed="true">關鍵幀</button>
     </div>
   </header>
+  <section class="archive-bar" aria-label="既有成圖人工驗收">
+    <div><h2>5.4 成圖人工驗收</h2><p id="archive-summary" role="status">讀取既有結果中</p></div>
+    <label>此關鍵幀的結果 <select id="archive-select"><option value="">選擇既有成圖</option></select></label>
+    <button id="archive-load" disabled>載入既有成圖</button>
+    <p id="archive-error" role="alert"></p>
+  </section>
   <section class="workbench">
     <article>
       <div class="card-head">
@@ -36,7 +42,7 @@
           <p id="coverage"></p>
           <p id="coverage-detail"></p>
           <button id="suggest" hidden></button>
-          <button id="reviewed-target" hidden>套用已評估落點</button>
+          <button id="reviewed-target" hidden>套用 5.3 參考落點</button>
         </div>
       </div>
     </article>
@@ -55,6 +61,7 @@
         </div>
         <div id="contact-panel" hidden>
           <button id="contact-mode" aria-pressed="false">標記冰刀接點</button>
+          <label><input id="show-target" type="checkbox" checked> 顯示指定接點（建議先標記再比較）</label>
           <label><input id="plausible" type="checkbox"> 已確認人物與冰刀接地合理</label>
           <button id="contact-clear">接點不清楚，保留待確認</button>
           <p id="contact-status"></p>
@@ -63,6 +70,30 @@
         </div>
       </div>
     </article>
+  </section>
+  <section id="human-panel" class="human-card" hidden>
+            <p id="engineering-status"></p>
+            <p id="estimate-status"></p>
+            <p id="human-status" role="status"></p>
+    <div class="human-columns"><div>
+            <h3>原位修補比較</h3>
+            <p>左：來源原圖；右：目前成圖。核對原球員、球桿殘影及冰面／標線。</p>
+            <canvas id="repair-zoom" width="640" height="300" aria-label="原位修補前後比較"></canvas>
+    </div><div>
+            <label>原位修補品質 <select id="repair-quality"><option value="unreviewed">尚未檢查</option><option value="pass">通過</option><option value="fail">有問題</option><option value="unclear">看不清楚</option></select></label>
+            <fieldset id="failure-reasons"><legend>問題分類（不採用時選擇）</legend>
+              <label><input type="checkbox" value="position_offset"> 位置偏移</label>
+              <label><input type="checkbox" value="pose_anomaly"> 人物／球桿不合理</label>
+              <label><input type="checkbox" value="source_repair"> 原位修補不乾淨</label>
+              <label><input type="checkbox" value="occlusion"> 遮擋或保護物問題</label>
+              <label><input type="checkbox" value="other"> 其他（請填備註）</label>
+            </fieldset>
+            <label>審查者（選填）<input id="human-reviewer" maxlength="80" type="text"></label>
+            <label>備註 <textarea id="human-notes" maxlength="1000" rows="3"></textarea></label>
+            <label><input id="human-confirmed" type="checkbox"> 我已完成接點、人物合理性與原位修補核對</label>
+            <div class="human-actions"><button id="human-accept">採用這張</button><button id="human-reject">不採用</button><button id="human-unclear">保留待複核</button></div>
+            <p id="human-save-status" role="status"></p>
+    </div></div>
   </section>
   <section class="output" aria-label="結果與匯出">
     <div class="result-tabs" aria-label="比較畫面">
