@@ -79,5 +79,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=ROOT / "output-videos/whatif-defense-step5-4/final-artifact-verification.json")
     args = parser.parse_args()
     record = verify(filesystem_path(args.browser), filesystem_path(args.cache))
-    filesystem_path(args.output).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    output = filesystem_path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in record.items() if key != "artifacts"}))
