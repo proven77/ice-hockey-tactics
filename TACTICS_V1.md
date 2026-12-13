@@ -1,5 +1,7 @@
 # 冰上曲棍球戰術分析 V1
 
+2026-12-13 起，[analyze.py](analyze.py) 每次分析另存 `geometry.jsonl`，保留原始影格指紋、尺寸、冰球像素候選與每幀校正矩陣。新產物可供[雙站位復盤](TACTICS_CLIP_REVIEW.md)讀取，既有 CSV 欄位不變。
+
 本機 repo 從 [SnapShot](https://github.com/danielrzhang/SnapShot) 的 `ccfc904c51643b95fce7e3b0c0305df4a331e2ee` 建立，保留上游 [GPL-3.0 授權](LICENSE)。`analyze.py` 沿用 SnapShot 的球員 ByteTrack、HockeyRink 關鍵點順序與冰場底圖，逐幀產生可檢查的戰術板和統計。
 
 | 參考來源 | 本版如何使用 |

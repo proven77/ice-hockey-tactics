@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>防守復盤 · 雙站位比較</title><link rel="stylesheet" href="/clip.css"><script type="module" src="/clip.js"></script></head>
+<body><main>
+<header><div><small>ICE HOCKEY  /  DEFENSE</small><h1>防守站位復盤</h1></div><div class="row"><span id="source"></span>
+<select id="examples" aria-label="實拍範例" hidden></select><button id="example" hidden>載入實拍範例</button><button id="open">載入案例 JSON</button><input type="file" hidden id="file" accept=".json"></div></header>
+<section id="timeline" class="row"><button id="prev" aria-label="前一幀">−1</button><input id="slider" type="range" aria-label="選擇關鍵幀">
+<button id="next" aria-label="下一幀">+1</button><label>第 <input id="frame" type="number"> 幀</label><output id="timestamp"></output></section>
+<div class="grid">
+<article>
+<h2>01　選取防守者 <select id="track" aria-label="選擇追蹤 ID"></select></h2>
+<canvas id="photo" aria-label="球員與冰場標點"></canvas>
+<div class="row" id="tools">
+<button data-mode="select" aria-pressed="true">選 D1</button><button data-mode="foot">冰刀</button>
+<button data-mode="puck">冰球</button><button data-mode="posts">門柱 × 2</button>
+<button data-mode="protect">保護區</button><button id="finish" hidden>封閉多邊形</button>
+<button id="clear">清除此項</button></div>
+<p id="help">點球員框選取 D1。需要時用上方工具在原圖修正位置。</p>
+<details><summary id="calibration">校正與標點</summary><p id="coords"></p>
+<label>影像 → 冰面 H（公尺）<textarea id="matrix" rows="4" placeholder="貼上 3 × 3 JSON 矩陣"></textarea></label>
+<button id="restore">還原自動校正</button></details>
+<div class="row"><label>球門 <select id="side"><option value="">未知</option><option value="left">左</option><option value="right">右</option></select></label>
+<label><input id="confirmed" type="checkbox"> 已核對 D1 與校正</label>
+<label><input id="shot" type="checkbox"> 已核對冰球和門柱</label></div>
+</article>
+<article>
+<h2>02　比較站位 <span><button id="discard">清除 B</button> <button id="reset">重置落點</button></span></h2>
+<canvas id="board" width="1000" height="425" aria-label="拖曳 D1 或點擊冰面"></canvas>
+<p>選 A 或 B，再點擊或拖曳到冰面。虛線為原位至指定點，僅表示直線位移。</p>
+<div id="choices"><button id="a" aria-pressed="true">A　待指定</button><button id="b" aria-pressed="false">B　待指定</button></div>
+<div id="readout"><strong id="status" role="status"></strong><div id="cover"></div><div id="timing"></div></div>
+<details><summary>出手時間與軌跡對照</summary>
+<p id="quality"></p>
+<div class="row"><label>出手幀 <input type="number" id="release"></label><button id="peek">檢視出手幀</button></div>
+<label><input type="checkbox" id="time-ok"> 已確認出手時間、D1 身分和逐幀校正</label>
+<p>以原影片幀率計算直線最低平均速率。觀察值取自逐幀偵測框底點，單幀修正的 H 不會套用到整段影片。</p></details>
+<div class="row"><button id="report" disabled>案例 JSON</button><button id="png" disabled>分析圖 PNG</button><button id="movie" disabled>戰術動畫 MP4</button></div>
+</article>
+</div>
+<footer>幾何模式 · 以單人 0.45 m 半徑估算水平角度覆蓋。畫面標示假設站位，原轉播人物保留。沒有推估進球機率或移動可行性。</footer>
+<dialog id="modal"><form method="dialog"><button>關閉</button></form><img alt="出手幀核對" id="future"></dialog>
+</main></body></html>

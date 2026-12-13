@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from time import perf_counter
@@ -57,7 +58,8 @@ def run(args, cap, fps):
 
     try:
         with (args.output / "frames.csv").open("w", newline="", encoding="utf-8") as frame_file, \
-             (args.output / "tracks.csv").open("w", newline="", encoding="utf-8") as track_file:
+             (args.output / "tracks.csv").open("w", newline="", encoding="utf-8") as track_file, \
+             (args.output / "geometry.jsonl").open("w", encoding="utf-8") as geometry:
             frame_rows = csv.writer(frame_file)
             track_rows = csv.writer(track_file)
             frame_rows.writerow(["frame", "time_s", "calibration_inliers", "puck_confidence", "puck_x_m", "puck_y_m",
@@ -91,6 +93,13 @@ def run(args, cap, fps):
                 calibrated_frames += homography is not None
                 puck_frames += puck_bbox is not None
                 projected_puck_frames += puck is not None
+                # Keep image-space evidence even when the automatic rink fit fails.
+                geometry.write(json.dumps({
+                    "frame": frame_id, "size": frame.shape[1::-1],
+                    "frame_sha256": sha256(frame.tobytes()).hexdigest(),
+                    "image_to_ice": homography.m.tolist() if homography is not None else None,
+                    "puck_px": [(puck_bbox[i] + puck_bbox[i + 2]) / 2 for i in (0, 1)] if puck_bbox else None,
+                }, allow_nan=False) + "\n")
 
                 frame_rows.writerow([frame_id, timestamp, homography.inliers if homography else 0, puck_score,
                                      *(puck or (None, None)), holder, team, team_a_pct, team_b_pct, unknown_pct])
@@ -121,7 +130,8 @@ def run(args, cap, fps):
         raise ValueError("No readable video frames at the requested start frame")
     elapsed = perf_counter() - started
     summary = {
-        "source": str(args.source), "weights": str(args.weights), "rink_weights": str(args.rink_weights),
+        "source": str(args.source), "source_absolute": str(args.source.resolve()),
+        "weights": str(args.weights), "rink_weights": str(args.rink_weights),
         "team_colors": {"A": args.team_a, "B": args.team_b}, "device": args.device, "imgsz": args.imgsz,
         "rink_imgsz": rink_predict["imgsz"], "half": args.half, "puck_confidence_threshold": args.puck_conf,
         "start_frame": args.start_frame, "frames": frames, "source_fps": fps, "processing_fps": frames / elapsed,

@@ -30,6 +30,8 @@ input { accent-color: #ffca65; }
 #defender:active { cursor: grabbing; }
 #defender[aria-pressed="true"] { outline: 2px solid #303f45; outline-offset: 2px; }
 #defender[hidden] { display: none; }
+.archive-bar[hidden] { display: none; }
+#comparison { color: #ffd782; }
 #shot { width: 100%; aspect-ratio: 16 / 9; display: block; background: #0c1012; }
 .info { padding: 12px 15px; min-height: 72px; }
 .info p { margin: 0; line-height: 1.5; font-size: 14px; }

@@ -12,10 +12,49 @@ import numpy as np
 import requests
 
 from shot_lane import DefenseMeasurement
+from human_review import measure_contact
 from tactical_animation import write_animation
 from what_if import (RINK, RINK_CORNER_RADIUS_M, ROOT, PlacementError, TacticalViewConverter, case_tracks, check_comfy_ready, composite, comfy_repair,
-                     place_player, placement_report, prepare_player, repair_reference, repair_workflow,
+                     place_player, placement_report, prepare_player, project, repair_reference, repair_workflow,
                      rink_frame, tactical_report)
+
+
+def blade_case(case):
+    """Experimental, per-source visible blade midpoint. Never alter an archived case."""
+    for filename, point in (("what_if_case.json", [940.1, 544.5]), ("what_if_shot_case.json", [1049.5, 456.1])):
+        if case == json.loads((ROOT / filename).read_text(encoding="utf-8")):
+            return {**case, "source_foot_px": point, "anchor_version": "blade-v2-estimate"}
+    raise ValueError("此來源沒有第二版冰刀標點")
+
+
+def compare_contact(report, player, lane):
+    """Compare a visible contact to the requested target without substituting it."""
+    manual = report.get("human_review", report.get("position_review", {}))
+    contact = manual.get("contact_measurement")
+    comparison = {"status": "unmarked", "prefer_preview": manual.get("decision") == "reject"}
+    if not contact:
+        return comparison
+    point = np.asarray(contact["frame_px"])
+    H = player.image_to_ice
+    check = measure_contact(point, report["expected_contact_px"], H, player.repair.shape[::-1])
+    comparison.update(status=check["status"], contact_m=project(H, point).tolist(),
+                      origin=manual.get("origin", manual.get("reviewer", "unknown")))
+    if check["status"] != "estimated_within_threshold":
+        comparison["prefer_preview"] = True
+    if lane is not None:
+        planned = lane.coverage(report["target_m"])
+        observed = lane.coverage(comparison["contact_m"])
+        perturbed = [lane.coverage(project(H, point + 2*np.array([np.cos(t), np.sin(t)])))
+                     for t in np.linspace(0, 2*np.pi, 32, endpoint=False)]
+        values = [v["blocked_pct"] for v in perturbed]
+        flip = planned["central_blocked"] != observed["central_blocked"]
+        comparison.update(planned_pct=planned["blocked_pct"], marked_pct=observed["blocked_pct"],
+                          difference_pp=observed["blocked_pct"] - planned["blocked_pct"],
+                          central_changed=flip, marked_central_blocked=observed["central_blocked"],
+                          sample_range_pct=[min(values), max(values)], annotation_radius_px=2,
+                          central_sensitive=any(v["central_blocked"] != observed["central_blocked"] for v in perturbed))
+        comparison["prefer_preview"] |= flip or comparison["central_sensitive"]
+    return comparison
 
 
 def png(image):
@@ -52,6 +91,17 @@ class Review:
     def enable_redraw(self, cache_root=None, legacy_root=None):
         from review_redraw import RedrawQueue
         self.redraw = RedrawQueue(self, cache_root, legacy_root)
+        if self.case.get("anchor_version") == "blade-v2-estimate":
+            spec = json.loads((ROOT / "player_redraw_cases.json").read_text(encoding="utf-8"))
+            for fixture in spec["fixtures"].values():
+                original = json.loads((ROOT / fixture["case"]).read_text(encoding="utf-8"))
+                if self.case == blade_case(original):
+                    # Reuse source joints, never a legacy result or preset with a different anchor.
+                    self.redraw.fixture = fixture
+                    self.redraw.preset = {"target_m": None}
+                    self.redraw.metadata.update(supported=True, preset=None)
+                    self.metadata["anchor_version"] = self.case["anchor_version"]
+                    break
         self.metadata["redraw"] = self.redraw.metadata
 
     def enable_archive(self, spec=None, storage=None, origin="user_manual_review"):
@@ -104,6 +154,14 @@ def handler(review):
               "/case": ("application/json", json.dumps(review.metadata).encode())}
 
     class Handler(BaseHTTPRequestHandler):
+        def send_result(self, status, snapshot):
+            report = snapshot.get("report")
+            if report and report.get("result_kind") == "pose_redraw":
+                report["contact_comparison"] = compare_contact(report, review.player, review.defense.lane)
+                if "anchor_version" in review.case:
+                    report["anchor_version"] = review.case["anchor_version"]
+            self.send_json(status, snapshot)
+
         def send_data(self, status, content_type, data, report=None):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -131,7 +189,7 @@ def handler(review):
                     query = parse_qs(path.query)
                     entry_id = query["id"][0]
                     if path.path == "/archive/result":
-                        self.send_json(200, review.archive.snapshot(entry_id))
+                        self.send_result(200, review.archive.snapshot(entry_id))
                     elif path.path in ("/archive/image", "/archive/preview"):
                         loaded = review.archive.load(entry_id)
                         if loaded["binding_hash"] != query["binding"][0]:
@@ -149,7 +207,7 @@ def handler(review):
                 try:
                     job_id = parse_qs(path.query)["id"][0]
                     if path.path == "/redraw/status":
-                        self.send_json(200, review.redraw.get(job_id))
+                        self.send_result(200, review.redraw.get(job_id))
                     else:
                         self.send_data(200, "image/png", review.redraw.image(job_id))
                 except (KeyError, ValueError) as exc:
@@ -182,15 +240,15 @@ def handler(review):
                 elif self.path == "/animation":
                     self.animation(payload["target"])
                 elif self.path == "/redraw":
-                    self.send_json(202, review.redraw.submit(payload["target"]))
+                    self.send_result(202, review.redraw.submit(payload["target"]))
                 elif self.path == "/redraw/contact":
-                    self.send_json(200, review.redraw.contact(payload))
+                    self.send_result(200, review.redraw.contact(payload))
                 elif self.path == "/redraw/cancel":
                     self.send_json(200, review.redraw.cancel(payload["id"]))
-                elif self.path == "/archive/review":
+                elif self.path == "/archive/review" and review.archive:
                     from human_review import ReviewConflict
                     try:
-                        self.send_json(200, review.archive.update(payload))
+                        self.send_result(200, review.archive.update(payload))
                     except ReviewConflict as exc:
                         self.send_json(409, {"error": str(exc)})
                 else:
@@ -233,6 +291,8 @@ def handler(review):
                           position_review={"status": "deterministic_placement"},
                           expected_contact_px=report["applied_foot_px"])
             data = png(edited)
+            if "anchor_version" in review.case:
+                report["anchor_version"] = review.case["anchor_version"]
             report["server_ms"] = round((perf_counter() - started) * 1000, 2)
             self.send_data(200, "image/png", data, report)
 
@@ -258,6 +318,7 @@ def main():
     parser.add_argument("--repair-run", type=Path, help="Reuse a verified What-If experiment output")
     parser.add_argument("--measure-only", action="store_true", help="Print geometry and exit without generating an image")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--blade-v2", action="store_true", help="Use experimental blade midpoint and separate cache")
     parser.add_argument("--comfy-port", type=int, default=8191)
     parser.add_argument("--redraw-cache", type=Path, help="Persistent exact-target redraw cache")
     parser.add_argument("--redraw-run", type=Path, help="Experiment 5.3 reviewed candidate directory")
@@ -266,6 +327,8 @@ def main():
     args = parser.parse_args()
     try:
         case = json.loads(args.case.read_text(encoding="utf-8"))
+        if args.blade_v2:
+            case = blade_case(case)
         if case["frame"] < 1 or not 1 <= args.comfy_port <= 65535:
             raise ValueError("案例需要前一幀，且 ComfyUI 連接埠必須有效")
         review = Review(case, args.repair_run, args.comfy_port)
@@ -275,7 +338,9 @@ def main():
             print(json.dumps(review.defense.measure(target), indent=2))
             return
         review.enable_redraw(args.redraw_cache, args.redraw_run)
-        review.enable_archive(args.archive_spec, args.human_review_dir)
+        if not args.blade_v2 or args.archive_spec:
+            review.enable_archive(args.archive_spec, args.human_review_dir)
+            review.metadata["archive_enabled"] = True
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler(review)) as server:
             server.prepare_lock = Lock()
             print(f"http://127.0.0.1:{server.server_port}", flush=True)

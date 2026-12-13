@@ -1,0 +1,24 @@
+:root{color-scheme:dark;font:15px/1.5 "Segoe UI","Microsoft JhengHei",sans-serif;background:#0c141c;color:#edf4fa;--ice:#78e3cf;--amber:#ffc578}
+*{box-sizing:border-box}
+main{max-width:1520px;margin:auto;padding:22px 3vw}
+header,.row,h2{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,h2{justify-content:space-between}
+small{color:var(--ice);letter-spacing:.2em;font-weight:bold}h1{margin:0;font-size:29px}h2{margin:0;font-size:17px}
+button,select,input,textarea{font:inherit;border:1px solid #405264;border-radius:7px;color:inherit;background:#182735;padding:7px 10px}
+button,select{cursor:pointer}button:hover:enabled{border-color:var(--ice)}button[aria-pressed=true]{background:#163c40;border-color:var(--ice);color:var(--ice)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+input{accent-color:var(--ice)}input[type=number]{width:94px}
+#timeline{margin:16px 0}#slider{flex:1;min-width:120px}output{font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:1.08fr 1fr;gap:16px;align-items:start}
+article,details,#readout{background:#121f2b;border:1px solid #2b3c4c;border-radius:12px;padding:16px;min-width:0}
+canvas{width:100%;display:block;cursor:crosshair;border-radius:5px;margin:14px 0;touch-action:none}
+#photo{background:#0c141c}
+p,footer,#source{color:#a9bdcc;font-size:14px}footer{margin-top:18px}
+details{margin:14px 0;padding:12px}summary{cursor:pointer;color:#c1d4e0}details .row{margin:10px 0}
+textarea{display:block;width:100%;font:12px/1.4 Consolas,monospace;resize:vertical;margin:8px 0}
+#choices{display:flex;gap:10px}#choices button{flex:1;text-align:left;white-space:pre-line;font-variant-numeric:tabular-nums}
+#choices #b[aria-pressed=true]{color:var(--amber);background:#3a3024;border-color:var(--amber)}
+#readout{background:#0c171f;margin:14px 0;min-height:84px;line-height:1.85}strong{color:var(--ice)}strong.error{color:var(--amber)}
+#movie{color:var(--ice)}dialog{max-width:95vw}dialog img{max-width:88vw;max-height:80vh}
+@media(max-width:920px){.grid{grid-template-columns:1fr}header{gap:15px}main{padding:10px}article{padding:12px}}

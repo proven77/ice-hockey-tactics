@@ -1,0 +1,116 @@
+// Run against a dedicated headless Chrome and the three geometry-only services.
+import assert from "node:assert/strict";
+import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
+import {resolve, join} from "node:path";
+const out=resolve(process.argv[2]);
+await mkdir(out,{recursive:true});
+const cdp="http://127.0.0.1:9234";
+const tab=await (await fetch(cdp+"/json/new?about:blank",{method:"PUT"})).json();
+const ws=new WebSocket(tab.webSocketDebuggerUrl);
+await new Promise((ok,fail)=>{ws.onopen=ok;ws.onerror=fail});
+let seq=0;
+const tasks=new Map();
+ws.onmessage=({data})=>{
+  const {id,result,error}=JSON.parse(data);
+  if(!tasks.has(id))return;
+  const task=tasks.get(id);tasks.delete(id);
+  if(error)task.fail(Error(error.message));else task.ok(result);
+};
+const call=(method,params={})=>new Promise((ok,fail)=>{
+  tasks.set(++seq,{ok,fail});ws.send(JSON.stringify({id:seq,method,params}));
+});
+async function js(expression) {
+  const result=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+  if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
+  return result.result.value;
+}
+const pause=ms=>new Promise(ok=>setTimeout(ok,ms));
+async function wait(test) {
+  for(let i=0;i<150;i++){if(await test())return;await pause(100)}
+  throw Error("Timed out: "+await js("document.body.innerText"));
+}
+const check=expr=>wait(()=>js(expr));
+const click=id=>js("document.getElementById('"+id+"').click()");
+async function visit(port,frame){
+  await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/?frame="+frame});
+  await call("Page.bringToFront");
+  await check("location.port==='"+port+"' && document.querySelector('#timestamp')?.textContent && document.querySelector('#status').textContent !== '讀取影格…'");
+  await js("window.el=id=>document.getElementById(id);true");
+}
+async function screenshot(name){
+  const capture=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});
+  await writeFile(join(out,name+".png"),Buffer.from(capture.data,"base64"));
+}
+async function exportPlan(frame,letter){
+  for(const id of ["report","png","movie"])await click(id);
+  const base="frame-"+frame+"-"+letter+"-";
+  await wait(async()=>{const names=await readdir(out);return ["review.json","analysis.png","tactical.mp4"].every(k=>names.includes(base+k))});
+  return JSON.parse(await readFile(join(out,base+"review.json"),"utf8"));
+}
+async function target(x,y) {
+  const r=await js("el('board').getBoundingClientRect().toJSON()");
+  const pos={x:r.x+x*r.width/60.96,y:r.y+y*r.height/25.908,button:"left",clickCount:1};
+  await call("Input.dispatchMouseEvent",{...pos,type:"mousePressed",buttons:1});
+  await call("Input.dispatchMouseEvent",{...pos,x:pos.x+3,type:"mouseMoved",buttons:1});
+  await call("Input.dispatchMouseEvent",{...pos,type:"mouseReleased",buttons:0});
+  await check("!el('report').disabled");
+}
+const rows=[];
+try{
+  await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1080,deviceScaleFactor:1,mobile:false});
+  await call("Page.setDownloadBehavior",{behavior:"allow",downloadPath:out});
+  await visit(8780,12);
+  await click("example");
+  await check("el('calibration').textContent.includes('載入案例')");
+  await click("confirmed");await click("shot");
+  await check("el('cover').textContent.includes('93.6%')");
+  await screenshot("comparison");
+  const a=await exportPlan(12,"A");assert.equal(a.plans[0].defense.after.central_blocked,true);
+  await click("b");await check("!el('report').disabled");
+  const b=await exportPlan(12,"B");assert.equal(b.plans[1].defense.after.central_blocked,false);
+  assert.deepEqual(a.plans,b.plans);
+  const times=[];
+  for(let i=0;i<20;i++){
+    const start=performance.now();
+    await target(55.5+i*.015,14.2);
+    await js("new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))");
+    times.push(performance.now()-start);
+  }
+  await click("next");
+  await check("el('frame').value==='13' && !el('confirmed').checked && el('report').disabled");
+  const doc=await call("DOM.getDocument");
+  const {nodeId}=await call("DOM.querySelector",{nodeId:doc.root.nodeId,selector:"#file"});
+  await call("DOM.setFileInputFiles",{nodeId,files:[join(out,"frame-12-A-review.json")]});
+  await check("el('frame').value==='12' && el('calibration').textContent.includes('載入案例') && !el('confirmed').checked");
+  await click("confirmed");await click("shot");
+  await check("el('cover').textContent.includes('93.6%')");
+  rows.push({example:true,load_export_roundtrip:true,targets:a.request.targets,drag_ms:times,
+    p95_ms:times.slice().sort((a,b)=>a-b)[Math.ceil(times.length*.95)-1]});
+  await js("el('examples').value='827';true");await click("example");
+  await check("el('frame').value==='827' && el('track').value==='64' && !el('confirmed').checked");
+  await click("confirmed");await click("shot");
+  await check("el('b').textContent.includes('28.5%')");
+  const second=await exportPlan(827,"A");
+  assert.equal(second.evidence.puck,"manual");
+  assert.deepEqual(second.plans.map(p=>p.defense.after.central_blocked),[true,false]);
+  rows.push({frame:827,manual_puck:true,targets:second.request.targets});
+  await visit(8780,829);await js("el('track').value='56';el('track').dispatchEvent(new Event('change'));true");
+  await click("confirmed");await target(52,12);await click("b");await target(53,13);
+  const partial=await exportPlan(829,"B");assert.equal(partial.plans[1].defense.status,"needs_review");
+  // Simulated release times for exercising the UI only. No event label is saved.
+  await js("el('release').value=838;el('release').dispatchEvent(new Event('input'));true");
+  await click("time-ok");await check("el('timing').textContent.includes('最低平均速率')");
+  await js("el('release').value=845;el('release').dispatchEvent(new Event('input'));true");
+  await click("time-ok");await check("el('timing').textContent.includes('跳點')");
+  rows.push({frame:829,missing_posts:true});
+  await visit(8781,192);await js("el('track').value='20';el('track').dispatchEvent(new Event('change'));true");
+  await click("confirmed");await target(10,9);
+  const missing=await exportPlan(192,"A");assert.equal(missing.evidence.puck,"missing");
+  assert.equal(missing.plans[0].defense.after,undefined);
+  rows.push({frame:192,missing_puck:true});
+  await visit(8782,48);await check("el('status').textContent.includes('缺少冰場校正')");
+  assert.equal(await js("el('report').disabled && el('movie').disabled"),true);
+  rows.push({frame:48,missing_matrix:true});
+  await writeFile(join(out,"checks.json"),JSON.stringify(rows,null,2));
+  console.log(JSON.stringify(rows));
+}finally{ws.close();await fetch(cdp+"/json/close/"+tab.id)}

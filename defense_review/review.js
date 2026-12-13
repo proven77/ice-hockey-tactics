@@ -276,10 +276,11 @@ async function run() {
       state.pose = {...images[0].value, report: snapshot.report};
       state.target = [...snapshot.report.target_m]; state.archive = snapshot;
       state.contactDraft = snapshot.report.human_review.contact_measurement?.frame_px ?? null;
-      state.view = "pose"; state.showResult = true;
+      const fallback = snapshot.report.contact_comparison?.prefer_preview;
+      state.view = fallback ? "preview" : "pose"; state.showResult = true;
       markers.checked = false; byId("show-target").checked = false;
       fillHumanForm(snapshot);
-      status("既有成圖已載入，先檢查乾淨圖，再標記承重冰刀接點");
+      status(fallback ? "此成圖需複核，已顯示預覽。按「姿態重繪」可查閱與重新核對。" : "既有成圖已載入，先檢查乾淨圖，再標記承重冰刀接點");
       redrawStatus(`歷史結果 · seed ${snapshot.report.seed} · ${snapshot.report.image_sha256.slice(0, 12)}`);
       byId("human-save-status").textContent = "接點與草稿會儲存；採用需按下明確的驗收決定。";
       update();
@@ -324,7 +325,14 @@ async function run() {
       }
     }
     finally {
-      if (revision === state.revision && sequence === contactSequence) { state.savingReview = false; update(); refreshArchives(); }
+      if (revision === state.revision && sequence === contactSequence) {
+        state.savingReview = false;
+        if (!state.reviewError && decision === "reject" && state.view === "pose") {
+          state.view = "preview"; state.contactMode = false;
+          status("已儲存不採用，切回即時預覽。按「姿態重繪」可重新核對。");
+        }
+        update(); refreshArchives();
+      }
     }
   }
 
@@ -428,6 +436,16 @@ async function run() {
     draw(shot, preview ? reference : show ? active.bitmap : original, foot, overlay, iceToPixel,
       show || !result ? measurement?.after : defense.before);
     updateDefense(measurement);
+    const note = byId("comparison"), comparison = state.pose?.report.contact_comparison;
+    note.hidden = !comparison || preview || state.view === "original";
+    if (!note.hidden) {
+      const risk = comparison.central_changed ? "中央封線判斷不同" : comparison.central_sensitive ? "中央判斷對標點敏感" : "";
+      const detail = comparison.marked_pct == null ? "無射門量測" :
+        `指定 ${comparison.planned_pct.toFixed(1)}% · 成圖標點 ${comparison.marked_pct.toFixed(1)}%（${comparison.difference_pp.toFixed(1)} 個百分點） · ±2 px 取樣 ${comparison.sample_range_pct.map(n=>n.toFixed(1)).join("–")}%`;
+      note.textContent = state.savingReview || state.reviewError ? "標點尚未同步" :
+        [comparison.prefer_preview ? "建議使用預覽" : "", risk, comparison.status === "unmarked" ? "成圖未標點" : detail,
+          "戰術板與動畫沿用指定位置"].filter(Boolean).join(" · ");
+    }
     byId("shot-title").textContent = show ? state.view === "pose" ? "姿態重繪 · D1" : "即時合成預覽" : "原鏡頭";
     byId("original").setAttribute("aria-pressed", state.view === "original");
     byId("result").setAttribute("aria-pressed", state.view === "preview");
@@ -616,7 +634,7 @@ async function run() {
       state.pose?.bitmap.close();
       state.pose = { blob, bitmap, report: {...job.report,
         delivery: readyOnSubmit ? "memory_cache" : job.report.provenance === "new_generation" ? "generated_or_joined_job" : "disk_cache"} };
-      state.view = "pose";
+      state.view = job.report.contact_comparison?.prefer_preview ? "preview" : "pose";
       state.contactMode = false;
       byId("plausible").checked = job.report.position_review?.person_and_contact_plausible === true;
       state.pose.report.ui_result_ready_seconds = (performance.now() - started) / 1000;
@@ -645,6 +663,7 @@ async function run() {
     if (!pose || state.view !== "pose") return;
     const sequence = ++contactSequence;
     const plausible = point !== null && byId("plausible").checked;
+    state.savingReview = true; state.reviewError = false; update();
     try {
       const request = contactRequest.catch(() => {}).then(() => post("/redraw/contact", {
         id: pose.report.job_id, point, plausible }));
@@ -653,8 +672,17 @@ async function run() {
       const job = await response.json();
       if (revision !== state.revision || state.pose !== pose || sequence !== contactSequence) return;
       state.pose.report.position_review = job.report.position_review;
+      state.pose.report.contact_comparison = job.report.contact_comparison;
       update();
-    } catch (error) { if (revision === state.revision) redrawStatus(error.message); }
+    } catch (error) {
+      if (revision === state.revision && state.pose === pose && sequence === contactSequence) {
+        state.reviewError = true; redrawStatus(error.message);
+      }
+    } finally {
+      if (revision === state.revision && state.pose === pose && sequence === contactSequence) {
+        state.savingReview = false; update();
+      }
+    }
   }
 
   function switchFrame(preview) {
@@ -838,7 +866,8 @@ async function run() {
     ctx.fillStyle = "#162328";
     const kind = {original: "Original", opencv_preview: "Preview", pose_redraw: "Pose redraw"}[result.report.result_kind];
     const caption = measurement.status === "ready" && measurement.after
-      ? `${kind}   ·   ${measurement.before.blocked_pct.toFixed(1)}% → ${measurement.after.blocked_pct.toFixed(1)}%`
+      ? `${kind}   ·   Planned ${measurement.before.blocked_pct.toFixed(1)}% → ${measurement.after.blocked_pct.toFixed(1)}%` +
+        (result.report.contact_comparison?.marked_pct != null ? `   ·   Marked ${result.report.contact_comparison.marked_pct.toFixed(1)}%` : "")
       : kind;
     ctx.font = "bold 28px system-ui";
     ctx.fillRect(20, 20, ctx.measureText(caption).width + 30, 48);
@@ -853,7 +882,12 @@ async function run() {
     }, "image/png");
   };
   switchFrame(false);
-  refreshArchives();
+  if (data.anchor_version) {
+    document.querySelector(".archive-bar").hidden = !data.archive_enabled;
+    document.querySelector(".archive-bar h2").textContent = "5.5 冰刀中點實驗";
+    byId("hint").textContent = "冰刀接地段中點 v2 實驗 · 舊圖仍保留在原復盤服務。";
+  }
+  if (!data.anchor_version || data.archive_enabled) refreshArchives();
 }
 
 run().catch(error => status(error.message, true));

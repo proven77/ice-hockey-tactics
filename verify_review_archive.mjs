@@ -27,7 +27,12 @@ const wait=async(predicate,timeout=18000)=>{const until=Date.now()+timeout;while
 const click = selector=>js(`document.querySelector(${JSON.stringify(selector)}).click()`);
 const change = (selector,value)=>js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
 const humanReady=()=>wait(()=>js("document.querySelector('#human-panel') && !document.querySelector('#human-panel').hidden && !document.querySelector('#save-report').disabled"));
-async function load(entry){await change("#archive-select",entry.id);await click("#archive-load");await humanReady();await wait(()=>js(`document.querySelector('#redraw-status').textContent.includes(${JSON.stringify(entry.image_sha256.slice(0,12))})`));}
+async function load(entry){
+  await change("#archive-select",entry.id);await click("#archive-load");
+  await wait(()=>js(`!document.querySelector('#pose-result').disabled && document.querySelector('#redraw-status').textContent.includes(${JSON.stringify(entry.image_sha256.slice(0,12))})`));
+  if(await js("document.querySelector('#human-panel').hidden"))await click("#pose-result");
+  await humanReady();
+}
 async function saved(){await wait(()=>js("document.querySelector('#human-save-status').textContent.includes('已儲存') && !document.querySelector('#save-report').disabled"));}
 async function exports(directory,animation=false){
   await mkdir(directory,{recursive:true});
@@ -62,6 +67,7 @@ async function validationCheck(entry){
   assert.equal(await js("document.querySelector('#save-report').disabled"),true);
   await click('#failure-reasons input[value="source_repair"]');await saved();
   await click("#human-reject");await saved();
+  await click("#pose-result");await humanReady();
   assert.match(await js("document.querySelector('#human-status').textContent"),/不採用/);
 }
 try{
@@ -94,6 +100,7 @@ try{
       assert.deepEqual(initial.target_m,entry.target_m);
       assert.equal(initial.seed,entry.seed);
       assert.equal(initial.human_review.decision,"pending");
+      assert.equal(initial.contact_comparison.status,"unmarked");
       const digest=createHash("sha256").update(await readFile(join(base,j+"-initial/what-if.png"))).digest("hex");
       assert.equal(digest,entry.image_sha256);
       if(j===0){
@@ -114,10 +121,15 @@ try{
       assert.equal(accepted.human_review.decision,"accept");assert.equal(accepted.human_review.origin,"automated_ui_test");
       assert.ok(accepted.human_review.contact_measurement.error_px<1);
       assert.equal(accepted.user_accepted,false);
+      assert.equal(accepted.contact_comparison.status,"estimated_within_threshold");
+      assert.equal(accepted.contact_comparison.marked_pct !== undefined, frame===592);
       assert.match(await js("document.querySelector('#human-status').textContent"),/不列入使用者驗收/);
       assert.equal((await api(host+"/archive")).value.user_accepted_count,0);
       await click('#failure-reasons input[value="source_repair"]');await change("#human-notes","合成測試：原位修補殘影");await saved();
       await click("#human-reject");await saved();
+      await change("#archive-select",entry.id);await click("#archive-load");
+      await wait(()=>js("!document.querySelector('#pose-result').disabled && document.querySelector('#result').getAttribute('aria-pressed') === 'true'"));
+      await click("#pose-result");await humanReady();
       await click("#contact-clear");await saved();await click("#human-unclear");await saved();
       await call("Page.reload");await call("Page.bringToFront");
       await wait(()=>js("document.querySelector('#archive-select')?.options.length===3"));await load(entry);
