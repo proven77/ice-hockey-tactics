@@ -117,9 +117,11 @@ class Review:
             self.case["video"], self.case["frame"], self.case["track_id"], 103
         ) or graph != expected or report.get("repair_reference") != self.case.get("repair_reference"):
             raise ValueError("修補快取的案例、seed、參考幀或工作流不符")
-        original = cv2.imread(str(path / "original.png"))
-        mask = cv2.imread(str(path / "repair-mask.png"), cv2.IMREAD_GRAYSCALE)
-        background = cv2.imread(str(path / "repaired-background.png"))
+        # Ultralytics replaces cv2.imread and turns grayscale masks into H x W x 1.
+        from refine_player import read_image
+        original = read_image(path / "original.png")
+        mask = read_image(path / "repair-mask.png", mask=True)
+        background = read_image(path / "repaired-background.png")
         if not np.array_equal(original, self.frame) or not np.array_equal(mask, self.player.repair):
             raise ValueError("修補快取的原圖或遮罩不符")
         if background is None or background.shape != self.frame.shape:

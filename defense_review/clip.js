@@ -4,6 +4,7 @@ let info, row, image, actor, foot, puck, posts, polygons, polygon, plans, active
 let version=0, loadId=0, timer, result, ready=false, since, busy=false;
 let hint=null, useHint=false, origin=null, editUrl=null, editBlob=null, editKind, rendering=false, editInfo=null;
 let eventSeq=0, eventIndex=0;
+let editor={reset(){},draw(){},uncheck(){},snapshot(){return null}};
 const rink = new Image();
 rink.src="/rink.png";
 function status(message, error=false) {
@@ -94,12 +95,21 @@ function buttons() {
   for(const id of ["movie","png","report"]) $(id).disabled=!result||!plans[active]||busy;
   $("b").disabled=!plans[0];
   const profile=info?.examples.find(e=>e.studio && e.frame===row?.frame);
-  $("studio").hidden=!profile;
-  if(profile){
-    const valid=result && plans[active] && !polygons.length && actor?.id===profile.track_id &&
+  const draft=editor.snapshot();
+  $("studio").hidden=!profile&&!draft;
+  $("draft-panel").hidden=!info?.drafts||!ready||!actor;
+  if(profile||draft){
+    const valid=draft?draft.checked&&draft.stick.length===3&&result&&plans[active]:
+      result && plans[active] && !polygons.length && actor?.id===profile.track_id &&
       JSON.stringify(foot)===JSON.stringify(profile.foot) &&
       JSON.stringify(result.image_to_ice)===JSON.stringify(profile.matrix);
-    $("preview").disabled=$("generate").disabled=!valid || rendering;
+    $("preview").disabled=!valid||rendering;
+    $("generate").disabled=!valid||rendering||!!(draft&&!info.draft_generation);
+    if(draft && !editBlob && !rendering){
+      $("image-note").textContent=valid?"草稿模式 · 原位用 OpenCV 修補，請檢查殘影、標線與接地。":
+        "請完成球桿三點、確認草稿和冰場校正，並選擇落點。";
+      return;
+    }
     if(!editBlob && !rendering)$("image-note").textContent=valid ?
       "只處理目前方案，重繪可能需數分鐘。成圖的冰刀接點仍需核對。" :
       "請載入此幀成圖範例，確認 D1 與校正。變更冰刀、矩陣或保護區後只保留幾何比較。";
@@ -127,8 +137,9 @@ function refresh() {
   const seq=++version;clearTimeout(timer);result=null;
   if(editUrl)URL.revokeObjectURL(editUrl);
   editUrl=editBlob=editInfo=null;rendering=false;
+  $("contact-view").hidden=true;
   $("output").hidden=true;$("save-image").disabled=true;
-  $("cover").textContent=$("timing").textContent=$("quality").textContent="";buttons();draw();
+  $("cover").textContent=$("timing").textContent=$("quality").textContent="";buttons();draw();editor.draw();
   if(!ready)return;
   if(!actor)return status("本幀找不到可選球員",true);
   if(polygon.length)return status("請完成或清除保護區",true);
@@ -160,11 +171,13 @@ function tool(name) {
   draw();
 }
 function selectActor(id) {
+  editor.reset();
   actor=row.tracks.find(t=>t.id===id);foot=actor?.foot;
   $("track").value=id;$("confirmed").checked=$("time-ok").checked=false;
   active=0;plans=[null,null];refresh();
 }
 async function load(index, preset=null) {
+  editor.reset();
   const seq=++loadId;
   eventSeq++;hint=null;useHint=false;origin=null;$("puck-suggestion").hidden=true;
   $("flow-note").textContent="";
@@ -200,6 +213,8 @@ async function load(index, preset=null) {
     $("flow-note").textContent=origin?"鄰幀校正草稿 · 不連續傳遞，請重新核對。":"";
     $("calibration").textContent="校正與標點 · 自動內點 "+row.inliers+" · "+(preset?"載入案例，請重新核對":"自動草稿");
     ready=true;since=performance.now();tool("select");refresh();
+    if(preset?.draft_edits && info.drafts)await editor.extract(preset.draft_edits);
+    if(seq!==loadId)return;
     if(!puck&&(!preset||origin)) {
       const suggestion=await (await api("/hint/"+index)).json();
       if(seq!==loadId || !suggestion || puck)return;
@@ -277,11 +292,56 @@ async function inspectRelease(end){
   }catch(error){if(seq===eventSeq)$("event-note").textContent=error.message}
 }
 
+function inspectContact(record){
+  const canvas=$("contact-zoom"),ctx=canvas.getContext("2d"),output=$("output");
+  const target=result.plans[active].target_px;
+  const x=Math.round(target[0])-90,y=Math.round(target[1])-50;
+  let revision=0;
+  function drawCrop(){
+    ctx.clearRect(0,0,180,100);
+    ctx.drawImage(output,-x,-y);
+  }
+  const note=$("contact-note");
+  function clear(){
+    revision++;delete record.contact_check;
+    note.textContent="尚未標記";drawCrop();
+  }
+  clear();$("contact-view").hidden=false;
+  $("clear-contact").onclick=clear;
+  canvas.onclick=async event=>{
+    clear();const id=revision;
+    const [u,v]=point(event,canvas).map(Math.floor);
+    note.textContent="核對中…";
+    try{
+      const value=await (await api("/draft/contact",{id:record.job.id,point:[x+u,y+v]})).json();
+      if(editInfo!==record||id!==revision)return;
+      if(value.sha256!==record.job.sha256||value.id!==record.job.id)throw Error("成圖版本已變更");
+      record.contact_check=value;
+      const m=value.measurement;
+      ctx.strokeStyle="#b61646";ctx.lineWidth=1;ctx.beginPath();ctx.arc(u+.5,v+.5,3,0,Math.PI*2);ctx.stroke();
+      ctx.strokeStyle="#00796a";ctx.strokeRect(target[0]-x-2,target[1]-y-2,5,5);
+      const status={estimated_within_threshold:"門檻內",near_threshold:"接近門檻",outside_threshold:"超出門檻"};
+      note.textContent="紅圈為標記，綠框為目標 · "+m.error_px.toFixed(2)+" px / "+m.error_m.toFixed(3)+" m · "+status[m.status];
+    }catch(e){if(id===revision&&record===editInfo)note.textContent=e.message}
+  };
+}
+
 async function render(generate){
   if(!result||rendering||!plans[active])return;
   const seq=version, payload={request:result.request,index:active};
+  const draft=editor.snapshot();
+  const endpoint=draft?"/draft/":"/studio/";
+  if(draft){
+    if(!draft.checked)return;
+    payload.edits=draft;
+    payload.request={...payload.request};
+    for(const key of ["release","time_confirmed","side"])if(!payload.request[key])delete payload.request[key];
+    if(!payload.request.posts)delete payload.request.posts;
+    if(!payload.request.protected?.length)delete payload.request.protected;
+  }
   const note=$("image-note");
   rendering=true;buttons();$("save-image").disabled=true;$("output").hidden=true;
+  $("contact-view").hidden=true;
   if(editUrl)URL.revokeObjectURL(editUrl);
   editBlob=editUrl=editInfo=null;
   try{
@@ -289,7 +349,7 @@ async function render(generate){
     let job, alreadyReady=false;
     if(generate){
       do{
-        job=await (await api("/studio/job",payload)).json();
+        job=await (await api(endpoint+"job",payload.id&&draft?{id:payload.id}:payload)).json();
         if(seq!==version)return;
         if(!payload.id && job.state==="ready")alreadyReady=true;
         payload.id=job.id;
@@ -300,24 +360,36 @@ async function render(generate){
       }while(seq===version);
       if(seq!==version)return;
     }
-    const blob=await (await api(generate?"/studio/image":"/studio/preview",payload)).blob();
+    if(job && (job.frame!==row.frame || job.track_id!==actor.id ||
+      job.target_m.some((v,i)=>v!==result.plans[active].target_m[i]) || (draft&&job.binding!==draft.binding)))
+      throw Error("來源或目標已改變");
+    const blob=await (await api(endpoint+(generate?"image":"preview"),draft&&generate?{id:payload.id}:payload)).blob();
     if(seq!==version)return;
     editUrl=URL.createObjectURL(blob);editBlob=blob;editKind=generate?"redraw":"preview";
     editInfo={kind:editKind,plan_index:active,target_m:result.plans[active].target_m,job,
-      cached:generate && (alreadyReady || job.provenance!=="new_generation"),
+      cached:generate && (alreadyReady || (draft?job.cached:job.provenance!=="new_generation")),
       contact_status:generate?"not_verified":"composite_anchor"};
     $("output").src=editUrl;$("output").hidden=false;$("save-image").disabled=false;
     note.textContent="方案 "+"AB"[active]+" · "+(generate?
       (editInfo.cached?"既有重繪":"姿態重繪")+" · seed "+job.seed+" · 冰刀待核對":"OpenCV 合成預覽");
+    if(draft&&generate){
+      await $("output").decode();
+      if(seq===version)inspectContact(editInfo);
+    }
   }catch(error){if(seq===version)note.textContent=error.message}
-  finally{if(seq===version){rendering=false;$("preview").disabled=$("generate").disabled=false}}
+  finally{if(seq===version){rendering=false;$("preview").disabled=false;$("generate").disabled=!!(draft&&!info.draft_generation)}}
 }
 
 async function init(){
   info=await (await api("/info")).json();await rink.decode();
+  if(info.drafts){
+    const {draftEditor}=await import("./draft.js");
+    editor=draftEditor({api,download,refresh,current:()=>({info,row,actor,foot,puck,posts,polygons,image}),
+      setFoot:pixel=>{foot=pixel;$("confirmed").checked=$("time-ok").checked=false}});
+  }
   $("source").textContent=info.video+" · "+info.frames.length+" 幀 · "+info.fps.toFixed(2)+" fps";
   $("examples").hidden=$("example").hidden=!info.examples.length;
-  for(const entry of info.examples)$("examples").add(new Option("第 "+entry.frame+" 幀"+(entry.studio?" · 成圖":""),entry.frame));
+  for(const entry of info.examples)$("examples").add(new Option("第 "+entry.frame+" 幀"+(entry.studio?" · 成圖":entry.draft_edits?" · 草稿":""),entry.frame));
   $("example").onclick=()=>{
     const entry=info.examples[$("examples").selectedIndex];
     return load(entry.frame,structuredClone(entry));
@@ -331,7 +403,7 @@ async function init(){
   $("clear").onclick=()=>{
     if(mode==="puck"){puck=null;useHint=false;$("puck-suggestion").hidden=!hint}
     if(mode==="posts")posts=[];
-    if(mode==="foot"){foot=actor?.foot;$("confirmed").checked=false}
+    if(mode==="foot"){editor.uncheck();foot=actor?.foot;$("confirmed").checked=$("time-ok").checked=false}
     if(mode==="protect"){if(polygon.length)polygon=[];else polygons.pop()}
     $("shot").checked=false;refresh();
   };
@@ -344,7 +416,7 @@ async function init(){
       if(hit)selectActor(hit.id);
       return;
     }
-    if(mode==="foot"){foot=[x,y];$("confirmed").checked=false;$("time-ok").checked=false}
+    if(mode==="foot"){editor.uncheck();foot=[x,y];$("confirmed").checked=false;$("time-ok").checked=false}
     if(mode==="puck"){puck=[x,y];useHint=false;$("puck-suggestion").hidden=true;$("shot").checked=false}
     if(mode==="posts"){if(posts.length===2)posts=[];posts.push([x,y]);$("shot").checked=false}
     if(mode==="protect")polygon.push([x,y]);
@@ -382,7 +454,7 @@ async function init(){
   $("preview").onclick=()=>render(false);$("generate").onclick=()=>render(true);
   $("save-image").onclick=()=>{if(editBlob)download(editKind+".png",editBlob)};
   $("report").onclick=()=>{if(result)download("review.json",new Blob([JSON.stringify({...result,active,
-    image_comparison:editInfo,preparation_s:(performance.now()-since)/1000},null,2)],{type:"application/json"}))};
+    draft_edits:editor.snapshot(),image_comparison:editInfo,preparation_s:(performance.now()-since)/1000},null,2)],{type:"application/json"}))};
   $("movie").onclick=async()=>{
     const seq=version;busy=true;buttons();
     try{
@@ -406,10 +478,10 @@ async function init(){
   $("open").onclick=()=>$("file").click();
   $("file").onchange=async()=>{
     try{
-      const draft=JSON.parse(await $("file").files[0].text()).request;
+      const saved=JSON.parse(await $("file").files[0].text()),draft=saved.request;
       if(draft?.run_id!==info.run_id)throw Error("分析版本不符");
       await api("/evaluate",draft);
-      await load(draft.frame,draft);
+      await load(draft.frame,{...draft,draft_edits:saved.draft_edits});
     }catch(error){status(error.message,true)}finally{$("file").value=""}
   };
   const n=Number(new URLSearchParams(location.search).get("frame")??info.start);

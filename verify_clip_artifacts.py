@@ -1,5 +1,6 @@
 """Read back browser exports and recompute metrics and MP4 from the selected plan."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -48,6 +49,10 @@ def verify(browser, analyses):
                 assert job["frame"]==request["frame"] and job["track_id"]==request["track_id"]
                 assert job["target_m"]==plan["target_m"] and job["state"]=="ready"
                 assert comparison["contact_status"]=="not_verified"
+                if item.get("draft_edits"):
+                    assert job["binding"]==item["draft_edits"]["binding"]
+                    assert sha256((browser/(base+"redraw.png")).read_bytes()).hexdigest()==job["sha256"]
+                    assert item["draft_edits"]["checked"] is True
                 assert all(job["verification"][k]==0 for k in (
                     "protected_changed_pixels","outside_target_changed_pixels","outside_all_edits_changed_pixels"))
         rows.append({"file":path.name, "frames":count, "target":plan["target_m"],

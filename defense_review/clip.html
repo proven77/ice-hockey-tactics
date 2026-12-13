@@ -19,6 +19,24 @@
 <div id="puck-suggestion" hidden><span id="puck-note"></span> <button id="use-hint">帶入候選</button></div>
 <div class="row" id="carry"><label>沿用此幀校正至 <input type="number" id="neighbor"></label><button id="transfer">估計鄰幀</button></div>
 <p id="flow-note" role="status"></p>
+<section id="draft-panel" hidden>
+<div class="row"><button id="extract">擷取 D1 遮罩與骨架</button><span id="draft-state" role="status"></span></div>
+<div id="editor" hidden>
+<div class="row"><label>工具 <select id="brush">
+<option value="foot">冰刀接點</option><option value="stick">球桿三點</option><option value="add">補遮罩</option>
+<option value="erase">擦除遮罩</option><option value="joint">修正關節</option></select></label>
+<select id="joint" aria-label="關節" hidden></select>
+<label id="width-label" hidden>直徑 <input id="stroke-width" type="number" value="6" min="1" max="24"></label>
+<button id="undo">復原</button><button id="reset-draft">重設草稿</button><button id="close-draft">關閉草稿</button></div>
+<canvas id="detail" aria-label="D1 影像放大與遮罩修正"></canvas>
+<div class="row"><label>承重腳 <select id="ankle"><option value="r_ankle">右腳</option><option value="l_ankle">左腳</option></select></label>
+<button id="use-ankle">套用候選接點</button><label><input id="layers" type="checkbox" checked> 疊圖</label></div>
+<p id="draft-guide"></p>
+<p>青綠為人物輪廓，紅色為保護範圍。球桿依序點握點、轉折和桿頭。冰刀請點與冰面接觸段的中點。</p>
+<div class="row"><button id="export-draft">匯出草稿</button><button id="restore-draft">載入草稿</button><input hidden type="file" accept=".json" id="draft-file"></div>
+<label><input type="checkbox" id="draft-checked"> 已核對遮罩、球桿、骨架與冰刀，使用此草稿成圖</label>
+</div>
+</section>
 <details><summary id="calibration">校正與標點</summary><p id="coords"></p>
 <label>影像 → 冰面 H（公尺）<textarea id="matrix" rows="4" placeholder="貼上 3 × 3 JSON 矩陣"></textarea></label>
 <button id="restore">還原自動校正</button></details>
@@ -42,10 +60,16 @@
 <h2>03　指定站位成圖</h2>
 <div class="row"><button id="preview">合成預覽</button><button id="generate">ComfyUI 重繪</button><button id="save-image" disabled>下載成圖</button></div>
 <p id="image-note" role="status"></p><img id="output" hidden alt="本次指定位置的球員影像">
+<div id="contact-view" hidden>
+<h2>核對生成後的冰刀</h2>
+<p>點選承重冰刀接觸冰面的中點，畫面會顯示與指定點的偏差。這項量測只會隨案例 JSON 匯出。</p>
+<canvas id="contact-zoom" width="180" height="100" aria-label="點選生成圖中的冰刀接點"></canvas>
+<div class="row"><button id="clear-contact">清除量測</button><span id="contact-note" role="status"></span></div>
+</div>
 </section>
 </article>
 </div>
-<footer>以單人 0.45 m 半徑估算水平角度覆蓋。原鏡頭保留人物，僅已有姿態和遮罩的來源可另作重繪。沒有推估進球機率或移動可行性。</footer>
+<footer>以單人 0.45 m 半徑估算水平角度覆蓋。成圖只顯示指定站位，請核對人物與冰刀。沒有推估進球機率或移動可行性。</footer>
 <dialog id="modal"><form method="dialog" class="row"><h2>出手前後逐幀核對</h2><button>關閉</button></form>
 <p>點縮圖檢視原始影像。青框為選取的 D1，紅圈僅為冰球偵測候選。請核對球桿與冰球分離的時刻。</p>
 <div id="strip"></div><canvas id="future"></canvas>

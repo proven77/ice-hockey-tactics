@@ -14,6 +14,14 @@ input{accent-color:var(--ice)}input[type=number]{width:94px}
 article,details,#readout{background:#121f2b;border:1px solid #2b3c4c;border-radius:12px;padding:16px;min-width:0}
 canvas{width:100%;display:block;cursor:crosshair;border-radius:5px;margin:14px 0;touch-action:none}
 #photo{background:#0c141c}
+#draft-panel{border-top:1px solid #314756;padding-top:12px;margin-top:12px}
+#editor .row{margin:10px 0}
+#detail{width:100%;max-width:600px;margin:auto;background:#0c141c}
+#draft-state,#draft-guide{color:var(--amber);font-size:14px}
+#draft-panel select{max-width:180px}
+#extract{color:var(--ice)}
+#contact-zoom{max-width:540px;image-rendering:pixelated}
+#contact-note{color:var(--amber)}
 #studio,#carry,#puck-suggestion{margin-top:12px;padding-top:12px;border-top:1px solid #314756}
 #studio h2{margin-bottom:12px}
 #output{width:100%;border-radius:6px}

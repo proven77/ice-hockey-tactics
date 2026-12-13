@@ -1,5 +1,6 @@
 // Run against a dedicated headless Chrome and the three geometry-only services.
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
 import {resolve, join} from "node:path";
 const out=resolve(process.argv[2]);
@@ -27,11 +28,15 @@ async function js(expression) {
   return result.result.value;
 }
 const pause=ms=>new Promise(ok=>setTimeout(ok,ms));
-async function wait(test) {
-  for(let i=0;i<150;i++){if(await test())return;await pause(100)}
+async function wait(test,attempts=450) {
+  for(let i=0;i<attempts;i++){if(await test())return;await pause(100)}
   throw Error("Timed out: "+await js("document.body.innerText"));
 }
 const check=expr=>wait(()=>js(expr));
+const generated=async expr=>{
+  await wait(()=>js("("+expr+") || (!el('generate').disabled && el('output').hidden)"),6000);
+  assert.ok(await js(expr),await js("el('image-note').textContent"));
+};
 const click=id=>js("document.getElementById('"+id+"').click()");
 async function visit(port,frame){
   await call("Page.navigate",{url:"http://127.0.0.1:"+port+"/?frame="+frame});
@@ -58,6 +63,84 @@ async function target(x,y) {
   await check("!el('report').disabled");
 }
 const rows=[];
+async function canvasDrag(id,fx,fy,delta=0){
+  const rect=await js("el('"+id+"').scrollIntoView({block:'center'});el('"+id+"').getBoundingClientRect().toJSON()");
+  const pos={x:rect.x+fx*rect.width,y:rect.y+fy*rect.height,button:"left",clickCount:1};
+  await call("Input.dispatchMouseEvent",{...pos,type:"mousePressed",buttons:1});
+  if(delta)await call("Input.dispatchMouseEvent",{...pos,x:pos.x+delta,type:"mouseMoved",buttons:1});
+  await call("Input.dispatchMouseEvent",{...pos,x:pos.x+delta,type:"mouseReleased",buttons:0});
+}
+async function loadLocal(selector,name){
+  const {root}=await call("DOM.getDocument");
+  const {nodeId}=await call("DOM.querySelector",{nodeId:root.nodeId,selector});
+  await call("DOM.setFileInputFiles",{nodeId,files:[join(out,name)]});
+}
+async function checkDraft(){
+  await js("el('examples').value='506';true");await click("example");
+  await check("!el('editor').hidden && el('draft-guide').textContent.includes('3/3')");
+  assert.equal(await js("!el('confirmed').checked && !el('draft-checked').checked && el('generate').disabled"),true);
+  await click("export-draft");
+  const base="frame-506-A-";
+  await wait(async()=> (await readdir(out)).includes(base+"draft.json"));
+  await click("confirmed");await click("draft-checked");await check("!el('preview').disabled");
+  await click("preview");await check("!el('output').hidden && !el('save-image').disabled");
+  await click("save-image");await wait(async()=> (await readdir(out)).includes(base+"preview.png"));
+  await click("generate");await generated("!el('contact-view').hidden && !el('generate').disabled");
+  await click("save-image");await wait(async()=> (await readdir(out)).includes(base+"redraw.png"));
+  await screenshot("draft-studio");
+  // Exercise the measurement widget with a synthetic offset, then clear it before export.
+  await canvasDrag("contact-zoom",.61,.5);
+  await check("el('contact-note').textContent.includes('超出門檻')");
+  await click("clear-contact");
+  const item=await exportPlan(506,"A");
+  const comparison=item.image_comparison;
+  assert.equal(comparison.contact_check,undefined);
+  assert.equal(comparison.cached,true);
+  assert.equal(item.draft_edits.binding,comparison.job.binding);
+  assert.equal(item.evidence.puck,"gap_candidate");
+  assert.equal(createHash("sha256").update(await readFile(join(out,base+"redraw.png"))).digest("hex"),comparison.job.sha256);
+  await js("el('brush').value='erase';el('brush').onchange();true");
+  await canvasDrag("detail",.46,.48,24);
+  assert.equal(await js("el('output').hidden && el('contact-view').hidden && !el('draft-checked').checked && el('draft-guide').textContent.includes('筆跡 2')"),true);
+  await click("undo");await check("el('draft-guide').textContent.includes('筆跡 1')");
+  await js("el('brush').value='joint';el('brush').onchange();el('joint').value='nose';true");
+  await canvasDrag("detail",.56,.32);
+  await check("el('draft-guide').textContent.includes('關節 15')");
+  await click("reset-draft");await check("el('draft-guide').textContent.includes('0/3')");
+  const {source,edits,foot}=JSON.parse(await readFile(join(out,base+"draft.json"),"utf8"));
+  const [x,y,w,h]=source.crop;
+  const mark=async ([u,v],du=0)=>{
+    const width=await js("el('detail').getBoundingClientRect().width");
+    await canvasDrag("detail",(u-x+.5)/w,(v-y+.5)/h,du*width/w);
+  };
+  await js("el('brush').value='foot';el('brush').onchange();true");
+  await mark(foot);
+  assert.equal(await js("el('confirmed').checked"),false);
+  await js("el('brush').value='joint';el('brush').onchange();el('joint').value='l_wrist';true");
+  await mark(edits.joints.l_wrist);
+  await js("el('brush').value='stick';el('brush').onchange();true");
+  for(const pixel of edits.stick)await mark(pixel);
+  await click("confirmed");await click("draft-checked");await check("!el('preview').disabled");
+  await click("preview");
+  await check("el('image-note').textContent.includes('保護區') && el('output').hidden");
+  await js("el('brush').value='erase';el('brush').onchange();el('stroke-width').value='10';true");
+  await mark([778,418],23);
+  await click("draft-checked");await check("!el('preview').disabled");
+  await click("preview");await check("!el('output').hidden && !el('save-image').disabled");
+  await click("reset-draft");
+  await loadLocal("#draft-file",base+"draft.json");
+  await check("el('draft-guide').textContent.includes('3/3') && !el('confirmed').checked && !el('draft-checked').checked");
+  await click("close-draft");await check("el('editor').hidden && el('studio').hidden");
+  await loadLocal("#file",base+"review.json");
+  await check("!el('editor').hidden && !el('confirmed').checked && !el('draft-checked').checked && el('output').hidden");
+  await js("el('examples').value='827';true");await click("example");
+  await check("el('frame').value==='827' && el('track').value==='64' && !el('draft-panel').hidden");
+  await click("extract");await check("!el('editor').hidden && el('draft-checked').disabled && el('generate').disabled");
+  await loadLocal("#draft-file",base+"draft.json");
+  await check("el('draft-state').textContent.includes('版本不同')");
+  rows.push({frame:506,checked_cache:true,reset:true,stale_rejected:true,occlusion_flag:true,contact_widget:true,
+    confirmed_protection:true,reconstructed_draft:true});
+}
 try{
   await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1080,deviceScaleFactor:1,mobile:false});
   await call("Page.setDownloadBehavior",{behavior:"allow",downloadPath:out});
@@ -111,13 +194,14 @@ try{
   await js("document.querySelector('[data-mode=puck]').click()");
   await click("clear");await check("!el('puck-suggestion').hidden");
   rows.push({frame:397,unconfirmed_candidate:true});
+  if(process.argv[5]==="drafts")await checkDraft();
   if(process.argv[4]==="studio"){
     await js("el('examples').value='592';true");await click("example");
     await check("el('frame').value==='592' && el('track').value==='32' && !el('confirmed').checked");
     await click("confirmed");await click("shot");await check("!el('preview').disabled");
     await click("preview");await check("!el('output').hidden && !el('save-image').disabled");
     await click("save-image");await wait(async()=> (await readdir(out)).includes("frame-592-A-preview.png"));
-    await click("generate");await check("!el('generate').disabled && !el('output').hidden");
+    await click("generate");await generated("!el('generate').disabled && !el('output').hidden");
     await click("save-image");await wait(async()=> (await readdir(out)).includes("frame-592-A-redraw.png"));
     const studioReport=await exportPlan(592,"A");
     assert.equal(studioReport.image_comparison.job.source_track_id,6);
@@ -152,6 +236,10 @@ try{
   assert.equal(missing.plans[0].defense.after,undefined);
   rows.push({frame:192,missing_puck:true});
   await visit(basePort+2,48);await check("el('status').textContent.includes('缺少冰場校正')");
+  if(process.argv[5]==="drafts"){
+    await js("el('track').value='14';el('track').dispatchEvent(new Event('change'));true");
+    await click("extract");await check("el('draft-state').textContent.includes('64 px') && el('editor').hidden");
+  }
   assert.equal(await js("el('report').disabled && el('movie').disabled"),true);
   rows.push({frame:48,missing_matrix:true});
   await writeFile(join(out,"checks.json"),JSON.stringify(rows,null,2));

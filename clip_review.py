@@ -89,6 +89,8 @@ class Analysis:
         self.frames = {}
         self.positions = {}
         self.studio = None
+        self.drafts = None
+        self.draft_example = None
         digest = sha256()
         for filename in ("geometry.jsonl", "tracks.csv", "frames.csv", "summary.json"):
             digest.update((directory / filename).read_bytes())
@@ -137,8 +139,12 @@ class Analysis:
                 examples.append(example)
         if self.studio:
             examples.extend(self.studio.profiles.values())
+        if self.draft_example:
+            sample=self.draft_example
+            examples.append({**sample["request"],"draft_edits":sample["edits"]})
         return dict(video=self.video.name, run_id=self.run_id, fps=self.fps, start=self.start, end=self.end,
-                    rink_size=SIZE, frames=list(self.frames.values()), examples=examples)
+                    rink_size=SIZE, frames=list(self.frames.values()), examples=examples,
+                    drafts=self.drafts is not None, draft_generation=self.studio is not None)
 
     @lru_cache(maxsize=128)
     def hint(self,index):
@@ -303,6 +309,7 @@ def handler(analysis):
     assets = ROOT / "defense_review"
     files = {"/": ("text/html; charset=utf-8", assets/"clip.html"),
              "/clip.js": ("text/javascript; charset=utf-8", assets/"clip.js"),
+             "/draft.js": ("text/javascript; charset=utf-8", assets/"draft.js"),
              "/clip.css": ("text/css; charset=utf-8", assets/"clip.css"),
              "/rink.png": ("image/png", RINK)}
 
@@ -339,12 +346,24 @@ def handler(analysis):
         def do_POST(self):
             try:
                 n = int(self.headers.get("Content-Length", 0))
-                if self.headers.get_content_type() != "application/json" or not 0 < n <= 65536:
+                if self.headers.get_content_type() != "application/json" or not 0 < n <= 524288:
                     raise ValueError("請求格式錯誤")
                 body = json.loads(self.rfile.read(n), parse_constant=lambda x: None)
                 if not isinstance(body,dict):
                     raise ValueError("需要 JSON 物件")
-                if self.path == "/transfer":
+                if self.path == "/draft/extract" and analysis.drafts:
+                    self.send_bytes("application/json",encode(analysis.drafts.extractor.extract(analysis,body)))
+                elif self.path == "/draft/preview" and analysis.drafts:
+                    preview,_=analysis.drafts.preview(body)
+                    self.send_bytes("image/png",cv2.imencode(".png",preview)[1].tobytes())
+                elif self.path == "/draft/job" and analysis.drafts and analysis.studio:
+                    key=body["id"] if "id" in body else analysis.drafts.submit(body)
+                    self.send_bytes("application/json",encode(analysis.drafts.status(key)))
+                elif self.path == "/draft/image" and analysis.drafts and analysis.studio:
+                    self.send_bytes("image/png",analysis.drafts.image(body["id"]))
+                elif self.path == "/draft/contact" and analysis.drafts and analysis.studio:
+                    self.send_bytes("application/json",encode(analysis.drafts.contact(body["id"],body["point"])))
+                elif self.path == "/transfer":
                     self.send_bytes("application/json",encode(analysis.propagate(body)))
                 elif self.path == "/release":
                     self.send_bytes("application/json",encode(analysis.release_preview(
@@ -366,6 +385,8 @@ def handler(analysis):
                     self.send_error(404)
             except (KeyError, ValueError, TypeError, OSError, cv2.error, OverflowError, np.linalg.LinAlgError) as e:
                 self.send_bytes("application/json", encode({"error": str(e)}), 400)
+            except (RuntimeError, ImportError, AttributeError, IndexError) as e:
+                self.send_bytes("application/json", encode({"error": str(e)}), 500)
     return Handler
 
 
@@ -375,10 +396,22 @@ if __name__ == "__main__":
     parser.add_argument("--video", type=Path)
     parser.add_argument("--port", type=int, default=8780)
     parser.add_argument("--studio", action="store_true", help="Enable local preview/redraw for exact annotated profiles")
+    parser.add_argument("--drafts", action="store_true", help="Enable D1 mask and pose extraction")
+    parser.add_argument("--draft-device",default="cpu",help="cpu or CUDA index")
+    parser.add_argument("--draft-example",type=Path,help="Optional checked experiment file for this analysis")
     parser.add_argument("--comfy-port", type=int, default=8191)
     args = parser.parse_args()
     try:
         dataset = Analysis(args.analysis, args.video)
+        if args.drafts:
+            from draft_render import DraftService
+            dataset.drafts=DraftService(dataset,args.draft_device,args.comfy_port)
+            if args.draft_example:
+                sample=json.loads(args.draft_example.read_text(encoding="utf-8"))
+                dataset.evaluate({**sample["request"],"confirmed":True})
+                sample["edits"]["checked"]=False
+                sample["request"]["confirmed"]=False
+                dataset.draft_example=sample
         if args.studio:
             from clip_studio import Studio
             dataset.studio = Studio(dataset, args.comfy_port)
