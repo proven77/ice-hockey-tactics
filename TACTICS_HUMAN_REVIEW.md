@@ -95,4 +95,4 @@ $cvPy = Join-Path $env:USERPROFILE 'anaconda3\envs\cv\python.exe'
 
 瀏覽器測試用 `verify_review_archive.py serve-test --frame 150 --port 8891 --storage <新的測試目錄>` 與另一個 592／8892 服務，再執行 `node verify_review_archive.mjs <新的下載目錄> 8891 8892`。需先開啟 CDP 9234 的測試 Chrome。測試服務固定使用無法生成的 ComfyUI port 1，且畫面與紀錄都標為 `automated_ui_test`。即使測試點選採用，`user_accepted` 仍為 false，不算使用者驗收。一般操作請使用前述 `defense_review.py` 指令。
 
-**本次工具交付完成後，四張圖仍等待使用者自行核對；這份文件與測試結果沒有代替品質驗收。**
+工具交付後的正式人工結果與落點重算見[專案審視與後續計畫](TACTICS_PROGRESS.md)。後續修改以本機正式紀錄為準。

@@ -1,5 +1,7 @@
 # Ice Hockey Tactics
 
+[專案審視、人工結果與 5.5–5.7 計畫](TACTICS_PROGRESS.md)｜目前聚焦單一防守者的停格復盤。可比較指定站位的水平射門角度覆蓋，生成圖另做位置核對。現有兩個固定幀中，只有第 592 幀具備射門量測資料。
+
 冰上曲棍球戰術分析第一版的安裝、操作與驗收紀錄見 [TACTICS_V1.md](TACTICS_V1.md)。使用 `analyze.py` 輸出戰術板、控球率和逐軌跡滑行距離。
 
 本機 ComfyUI 修補與 What-If 戰術板動畫的重現步驟見 [TACTICS_WHAT_IF.md](TACTICS_WHAT_IF.md)。
