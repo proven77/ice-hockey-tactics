@@ -1,4 +1,4 @@
-"""Local geometry-only review of analyze.py output. Does not load a generator."""
+"""Local geometry review with optional, explicitly requested ComfyUI images."""
 import argparse
 import csv
 from hashlib import sha256
@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from shot_lane import DefenseMeasurement
+from replay_assist import inspect_puck, puck_suggestion, transfer
 from tactical_animation import animation_info, write_animation
 from what_if import ROOT, RINK, RINK_CORNER_RADIUS_M, TacticalViewConverter, project, rink_frame
 
@@ -45,21 +46,30 @@ class GeometryMeasurement(DefenseMeasurement):
         return {"status": "unavailable", "reason": "只比較指定落點"}
 
 
-def pace(start, end, fps, distance_m, positions, confirmed):
+def pace(start, end, fps, distance_m, positions, confirmed, earliest=None):
     unknown = {"status": "unknown"}
     if not confirmed or end is None:
         return {**unknown, "reason": "需確認出手幀、連續身分與逐幀校正"}
     if type(end) is not int or end <= start or not isfinite(fps) or fps <= 0:
         raise ValueError("出手幀須晚於起始幀，影片幀率須有效")
+    if earliest is not None and (type(earliest) is not int or not start<earliest<=end):
+        raise ValueError("最早出手幀須在起始幀之後，且不得晚於最後可能出手幀")
     steps = []
     for i in range(start, end):
         if positions.get(i) is None or positions.get(i+1) is None:
-            return {**unknown, "reason": "D1 軌跡中斷或缺少冰面座標"}
+            return {**unknown, "reason": f"第 {i}–{i+1} 幀 D1 軌跡中斷或缺少冰面座標"}
         step = dist(positions[i], positions[i+1])
         if not isfinite(step) or step * fps > 15:
-            return {**unknown, "reason": "軌跡跳點，請複核 ID 與校正"}
+            return {**unknown, "reason": f"第 {i}–{i+1} 幀軌跡跳點，請複核 ID 與校正"}
         steps.append(step)
     seconds = (end-start) / fps
+    if earliest is not None and earliest < end:
+        short = (earliest-start)/fps
+        return {"status":"interval","start_frame":start,"release_range":[earliest,end],
+                "seconds_range":[short,seconds],
+                "minimum_average_mps_range":[distance_m/seconds,distance_m/short],
+                "observed_average_mps_at_bounds":[sum(steps[:earliest-start])/short,sum(steps)/seconds],
+                "basis":"uncertain_release_straight_line_lower_bound"}
     return {"status": "estimate", "start_frame": start, "release_frame": end,
             "seconds": seconds, "minimum_average_mps": distance_m/seconds,
             "observed_distance_m": sum(steps), "observed_average_mps": sum(steps)/seconds,
@@ -78,6 +88,7 @@ class Analysis:
             raise ValueError("無效的影片幀率")
         self.frames = {}
         self.positions = {}
+        self.studio = None
         digest = sha256()
         for filename in ("geometry.jsonl", "tracks.csv", "frames.csv", "summary.json"):
             digest.update((directory / filename).read_bytes())
@@ -124,8 +135,41 @@ class Analysis:
                     actor["id"] == example["track_id"] and actor["box"] == example["detector_box"]
                     for actor in item["tracks"]):
                 examples.append(example)
+        if self.studio:
+            examples.extend(self.studio.profiles.values())
         return dict(video=self.video.name, run_id=self.run_id, fps=self.fps, start=self.start, end=self.end,
                     rink_size=SIZE, frames=list(self.frames.values()), examples=examples)
+
+    @lru_cache(maxsize=128)
+    def hint(self,index):
+        draft = puck_suggestion(self.frames,index,self.fps,SIZE)
+        return inspect_puck(self.image(index),draft) if draft else None
+
+    def propagate(self, body):
+        i,j = body["frame"],body["to"]
+        if body.get("run_id")!=self.run_id or body.get("confirmed") is not True:
+            raise ValueError("請先確認來源影格和校正")
+        if type(i) is not int or type(j) is not int or not 1<=abs(j-i)<=5:
+            raise ValueError("請選擇前後五幀內的另一幀")
+        mapped = self._transfer(i,j,encode(body["matrix"]),encode(body.get("posts")))
+        return {**mapped, "source":i, "frame":j, "source_sha256":self.frames[i]["frame_sha256"]}
+
+    @lru_cache(maxsize=32)
+    def _transfer(self,i,j,matrix,posts):
+        return transfer(self.image(i),self.image(j),self.frames[i],self.frames[j],
+                        json.loads(matrix),json.loads(posts))
+
+    def release_preview(self, frame, track, end):
+        if not all(type(v) is int for v in (frame,track,end)) or not self.start<=frame<end<=self.end:
+            raise ValueError("請選擇關鍵幀之後的出手時間")
+        if not any(t["id"]==track for t in self.frames[frame]["tracks"]):
+            raise ValueError("D1 不在起始幀")
+        rows = []
+        for i in range(max(self.start,end-2),min(self.end,end+2)+1):
+            item = self.frames[i]
+            rows.append({"frame":i,"sha256":item["frame_sha256"],"puck":item["puck_px"],
+                         "d1":next((t["box"] for t in item["tracks"] if t["id"]==track),None)})
+        return {"frames":rows,"fps":self.fps,"seconds":(end-frame)/self.fps}
 
     def evaluate(self, request):
         if not isinstance(request, dict) or request.get("run_id") != self.run_id:
@@ -185,8 +229,13 @@ class Analysis:
         player = SimpleNamespace(source_m=source, image_to_ice=H, repair=SimpleNamespace(shape=size[::-1]))
         defense = GeometryMeasurement(case, player, SIZE, tracks)
         end = request.get("release")
+        earliest = request.get("release_from")
         if end is not None and (type(end) is not int or not frame < end <= self.end):
             raise ValueError("出手幀必須在起始幀之後及片段範圍內")
+        if earliest is not None and (type(earliest) is not int or end is None or not frame<earliest<=end):
+            raise ValueError("請檢查出手區間，或清除最早幀以使用單一時間")
+        if earliest is not None and request.get("time_confirmed") is True:
+            self.image(earliest)
         if end is not None and request.get("time_confirmed") is True:
             self.image(end)
         positions = self.positions.get(track, {})
@@ -202,7 +251,7 @@ class Analysis:
             if any(cv2.pointPolygonTest(poly, tuple(px), False) >= 0 for poly in masks):
                 raise ValueError("站位接點落在保護區")
             distance = float(np.linalg.norm(xy-source))
-            timing = pace(frame, end, self.fps, distance, positions, request.get("time_confirmed") is True)
+            timing = pace(frame, end, self.fps, distance, positions, request.get("time_confirmed") is True, earliest)
             plans.append({"label": "D1", "source_frame": frame, "track_id": track, "source_m": source.tolist(),
                           "target_m": xy.tolist(), "target_px": px.tolist(), "distance_m": distance,
                           "defense": defense.measure(xy), "timing": timing,
@@ -211,6 +260,23 @@ class Analysis:
                     "calibration": "automatic" if values == item["image_to_ice"] else "manual",
                     "puck": "missing" if puck is None else "detector" if puck == item["puck_px"] else "manual",
                     "posts": "manual" if posts else "missing", "protected_count": len(masks)}
+        if request.get("use_hint"):
+            hint = self.hint(frame)
+            if not hint or puck != hint["point"]:
+                raise ValueError("冰球候選已變更，請重選")
+            evidence.update(puck="gap_candidate", puck_hint=hint)
+        if request.get("transfer") is not None:
+            ref = request["transfer"]
+            if not isinstance(ref,dict) or ref.get("to")!=frame:
+                raise ValueError("校正來源不符")
+            mapped = self.propagate(ref)
+            if not np.allclose(mapped["matrix"],H,rtol=1e-7,atol=1e-8):
+                raise ValueError("鄰幀校正已變更，請重新核對")
+            evidence.update(calibration="optical_flow",transfer=mapped)
+        if end is not None and self.frames.get(end) and request.get("time_confirmed") is True:
+            evidence["release_window"] = self.release_preview(frame,track,end)
+            if earliest is not None and earliest!=end:
+                evidence["earliest_window"] = self.release_preview(frame,track,earliest)
         observed = sorted(positions)
         track_frames = [i for i, entry in self.frames.items() if any(t["id"] == track for t in entry["tracks"])]
         span = track_frames[-1] - track_frames[0] + 1
@@ -260,6 +326,8 @@ def handler(analysis):
                     self.send_bytes(kind, file.read_bytes())
                 elif path == "/info":
                     self.send_bytes("application/json", encode(analysis.info()))
+                elif path.startswith("/hint/"):
+                    self.send_bytes("application/json",encode(analysis.hint(int(path.split("/")[-1]))))
                 elif path.startswith("/frame/"):
                     image = analysis.image(int(path.split("/")[-1]))
                     self.send_bytes("image/png", cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION,1])[1].tobytes())
@@ -274,7 +342,20 @@ def handler(analysis):
                 if self.headers.get_content_type() != "application/json" or not 0 < n <= 65536:
                     raise ValueError("請求格式錯誤")
                 body = json.loads(self.rfile.read(n), parse_constant=lambda x: None)
-                if self.path == "/evaluate":
+                if not isinstance(body,dict):
+                    raise ValueError("需要 JSON 物件")
+                if self.path == "/transfer":
+                    self.send_bytes("application/json",encode(analysis.propagate(body)))
+                elif self.path == "/release":
+                    self.send_bytes("application/json",encode(analysis.release_preview(
+                        body["frame"],body["track_id"],body["release"])))
+                elif self.path == "/studio/preview" and analysis.studio:
+                    self.send_bytes("image/png",analysis.studio.preview(body))
+                elif self.path == "/studio/job" and analysis.studio:
+                    self.send_bytes("application/json",encode(analysis.studio.job(body)))
+                elif self.path == "/studio/image" and analysis.studio:
+                    self.send_bytes("image/png",analysis.studio.image(body))
+                elif self.path == "/evaluate":
                     self.send_bytes("application/json", encode(analysis.evaluate(body)[0]))
                 elif self.path == "/animation":
                     with TemporaryDirectory() as folder:
@@ -293,9 +374,14 @@ if __name__ == "__main__":
     parser.add_argument("analysis", type=Path)
     parser.add_argument("--video", type=Path)
     parser.add_argument("--port", type=int, default=8780)
+    parser.add_argument("--studio", action="store_true", help="Enable local preview/redraw for exact annotated profiles")
+    parser.add_argument("--comfy-port", type=int, default=8191)
     args = parser.parse_args()
     try:
         dataset = Analysis(args.analysis, args.video)
+        if args.studio:
+            from clip_studio import Studio
+            dataset.studio = Studio(dataset, args.comfy_port)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler(dataset)) as server:
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

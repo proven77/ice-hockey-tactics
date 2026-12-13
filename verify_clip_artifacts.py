@@ -40,6 +40,16 @@ def verify(browser, analyses):
             analysis.movie(request, index, rendered)
             assert rendered.read_bytes() == movie.read_bytes(), path
         plan = item["plans"][index]
+        comparison = item.get("image_comparison")
+        if comparison is not None:
+            assert comparison["plan_index"]==index and comparison["target_m"]==plan["target_m"]
+            if comparison["kind"]=="redraw":
+                job=comparison["job"]
+                assert job["frame"]==request["frame"] and job["track_id"]==request["track_id"]
+                assert job["target_m"]==plan["target_m"] and job["state"]=="ready"
+                assert comparison["contact_status"]=="not_verified"
+                assert all(job["verification"][k]==0 for k in (
+                    "protected_changed_pixels","outside_target_changed_pixels","outside_all_edits_changed_pixels"))
         rows.append({"file":path.name, "frames":count, "target":plan["target_m"],
                      "defense":plan["defense"]["status"], "time":plan["timing"]["status"],
                      "track_quality":item["track_quality"], "evidence":item["evidence"]})

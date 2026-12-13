@@ -2,6 +2,8 @@ const $ = id => document.getElementById(id);
 const photo = $("photo"), board = $("board"), ink = ["#78e3cf","#ffc578"];
 let info, row, image, actor, foot, puck, posts, polygons, polygon, plans, active, mode;
 let version=0, loadId=0, timer, result, ready=false, since, busy=false;
+let hint=null, useHint=false, origin=null, editUrl=null, editBlob=null, editKind, rendering=false, editInfo=null;
+let eventSeq=0, eventIndex=0;
 const rink = new Image();
 rink.src="/rink.png";
 function status(message, error=false) {
@@ -63,6 +65,7 @@ function draw() {
   line(p,polygon,"#d04864");for(const xy of polygon)dot(p,xy,"","#d04864",5*s);
   if(foot)dot(p,foot,"D1","#fff",15*s);
   if(puck)dot(p,puck,"P","#ff8a86",11*s);
+  else if(hint)dot(p,hint.point,"?",ink[1],11*s);
   for(const xy of posts)dot(p,xy,"","#ff8a86",7*s);
   if(result) {
     const plan=result.plans[active] ?? result.plans[0], d=plan.defense;
@@ -90,6 +93,17 @@ function buttons() {
   }
   for(const id of ["movie","png","report"]) $(id).disabled=!result||!plans[active]||busy;
   $("b").disabled=!plans[0];
+  const profile=info?.examples.find(e=>e.studio && e.frame===row?.frame);
+  $("studio").hidden=!profile;
+  if(profile){
+    const valid=result && plans[active] && !polygons.length && actor?.id===profile.track_id &&
+      JSON.stringify(foot)===JSON.stringify(profile.foot) &&
+      JSON.stringify(result.image_to_ice)===JSON.stringify(profile.matrix);
+    $("preview").disabled=$("generate").disabled=!valid || rendering;
+    if(!editBlob && !rendering)$("image-note").textContent=valid ?
+      "只處理目前方案，重繪可能需數分鐘。成圖的冰刀接點仍需核對。" :
+      "請載入此幀成圖範例，確認 D1 與校正。變更冰刀、矩陣或保護區後只保留幾何比較。";
+  }
 }
 function show() {
   const v=result.plans[active] ?? result.plans[0], d=v.defense, t=v.timing;
@@ -99,6 +113,8 @@ function show() {
   if(!plans[active]){draw();buttons();return}
   $("cover").textContent=d.status==="ready" ? "水平角度覆蓋　原位 "+d.before.blocked_pct.toFixed(1)+"% → "+d.after.blocked_pct.toFixed(1)+"% · 中央"+(d.after.central_blocked?"封住":"開放") : d.reason;
   $("timing").textContent=t.status==="estimate"?"可用 "+t.seconds.toFixed(3)+" s · 最低平均速率 "+t.minimum_average_mps.toFixed(2)+" m/s · 觀察值 "+t.observed_average_mps.toFixed(2)+" m/s":"到位時間未知 · "+t.reason;
+  if(t.status==="interval")$("timing").textContent="可用 "+t.seconds_range.map(s=>s.toFixed(3)).join("–")+
+    " s · 最低平均速率 "+t.minimum_average_mps_range.map(v=>v.toFixed(2)).join("–")+" m/s（出手區間估計）";
   draw();buttons();
 }
 function matrix() {
@@ -109,6 +125,9 @@ function matrix() {
 }
 function refresh() {
   const seq=++version;clearTimeout(timer);result=null;
+  if(editUrl)URL.revokeObjectURL(editUrl);
+  editUrl=editBlob=editInfo=null;rendering=false;
+  $("output").hidden=true;$("save-image").disabled=true;
   $("cover").textContent=$("timing").textContent=$("quality").textContent="";buttons();draw();
   if(!ready)return;
   if(!actor)return status("本幀找不到可選球員",true);
@@ -124,6 +143,9 @@ function refresh() {
         protected:polygons,side:$("side").value,confirmed:true,shot_confirmed:$("shot").checked,
         release:$("release").value?Number($("release").value):null,time_confirmed:$("time-ok").checked,
         matrix:h,targets:plans[0]?plans.filter(Boolean):[project(h,foot)]};
+      if(useHint)body.use_hint=true;
+      if($("release-from").value)body.release_from=Number($("release-from").value);
+      if(origin)body.transfer=origin;
       const value=await (await api("/evaluate",body)).json();
       if(version!==seq)return;
       result=value;show();
@@ -144,6 +166,8 @@ function selectActor(id) {
 }
 async function load(index, preset=null) {
   const seq=++loadId;
+  eventSeq++;hint=null;useHint=false;origin=null;$("puck-suggestion").hidden=true;
+  $("flow-note").textContent="";
   ready=false;active=0;plans=[null,null];refresh();status("讀取影格…");
   for(const c of [photo,board]) c.getContext("2d").clearRect(0,0,c.width,c.height);
   const next=info.frames[index-info.start];
@@ -165,10 +189,24 @@ async function load(index, preset=null) {
     $("confirmed").checked=$("shot").checked=$("time-ok").checked=false;
     $("side").value=preset?.side??"";$("release").value=preset?.release??"";
     $("release").min=index+1;$("release").max=info.end;
+    $("release-from").value=preset?.release_from??"";
+    $("release-from").min=index+1;$("release-from").max=info.end;
     const h=preset?.matrix??row.image_to_ice;
     $("matrix").value=h?JSON.stringify(h):"";
+    $("neighbor").value=index<info.end?index+1:index-1;
+    $("neighbor").min=Math.max(info.start,index-5);$("neighbor").max=Math.min(info.end,index+5);
+    origin=preset?.transfer??null;useHint=!!preset?.use_hint;
+    $("transfer").disabled=!!origin;
+    $("flow-note").textContent=origin?"鄰幀校正草稿 · 不連續傳遞，請重新核對。":"";
     $("calibration").textContent="校正與標點 · 自動內點 "+row.inliers+" · "+(preset?"載入案例，請重新核對":"自動草稿");
     ready=true;since=performance.now();tool("select");refresh();
+    if(!puck&&(!preset||origin)) {
+      const suggestion=await (await api("/hint/"+index)).json();
+      if(seq!==loadId || !suggestion || puck)return;
+      hint=suggestion;$("puck-suggestion").hidden=false;
+      $("puck-note").textContent="冰球候選來自第 "+hint.endpoints.join("、")+" 幀及本幀暗點檢查，尚未確認。";
+      draw();
+    }
   } catch(error){if(seq===loadId)status(error.message,true)}
 }
 function setTarget(e) {
@@ -183,11 +221,103 @@ function download(name,blob) {
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="frame-"+row.frame+"-"+"AB"[active]+"-"+name;a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
+async function carry(){
+  if(!ready || !actor || origin || !$("confirmed").checked)return status("請先核對來源 D1 與冰場校正",true);
+  const seq=version, to=Number($("neighbor").value), next=info.frames[to-info.start];
+  if(!next?.tracks.some(t=>t.id===actor.id))return status("鄰幀無相同追蹤 ID，請改為手動選幀",true);
+  try{
+    const source={frame:row.frame,to,matrix:matrix(),posts:posts.length===2?posts:null,confirmed:true,run_id:info.run_id};
+    $("flow-note").textContent="比對固定冰場特徵…";
+    const mapped=await (await api("/transfer",source)).json();
+    if(seq!==version)return;
+    const nextLoad=loadId+1;
+    await load(to,{track_id:actor.id,matrix:mapped.matrix,posts:mapped.posts,transfer:source,
+      side:$("side").value,puck:next.puck_px,targets:plans});
+    if(loadId!==nextLoad || !ready)return;
+    $("flow-note").textContent="沿用第 "+source.frame+" 幀 · "+mapped.inliers+" 個內點，留出中位偏差 "+
+      mapped.holdout_median_px.toFixed(2)+" px。保留 A/B，請重核冰刀、球門、冰球和保護區。";
+  }catch(e){if(seq===version)$("flow-note").textContent=e.message}
+}
+
+async function inspectRelease(end){
+  if(!ready||!actor||!Number.isInteger(end)||end<=row.frame||end>info.end)
+    return status("請輸入片段內較晚的出手幀",true);
+  const seq=++eventSeq;
+  eventIndex=end;
+  $("choose-start").disabled=$("choose-release").disabled=true;
+  $("earlier").disabled=end<=row.frame+1;$("later").disabled=end>=info.end;
+  $("strip").replaceChildren();$("future").width=1;
+  $("event-note").textContent="讀取前後影格…";
+  if(!$("modal").open)$("modal").showModal();
+  try {
+    const windowData=await (await api("/release",{frame:row.frame,release:end,track_id:actor.id})).json();
+    if(seq!==eventSeq)return;
+    for(const item of windowData.frames){
+      const button=document.createElement("button"), img=new Image();
+      img.src="/frame/"+item.frame;img.alt="第 "+item.frame+" 幀";
+      button.append(img,String(item.frame));button.setAttribute("aria-pressed",item.frame===end);
+      button.disabled=item.frame<=row.frame;
+      button.onclick=()=>inspectRelease(item.frame);$("strip").append(button);
+      if(item.frame===end)img.decode().then(()=>{
+        if(seq!==eventSeq)return;
+        const canvas=$("future"), ctx=canvas.getContext("2d");
+        canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;ctx.drawImage(img,0,0);
+        ctx.lineWidth=2;
+        if(item.d1){
+          const [l,t,r,b]=item.d1;ctx.strokeStyle=ink[0];ctx.strokeRect(l,t,r-l,b-t);
+        }
+        if(item.puck){
+          ctx.strokeStyle="#f34343";ctx.beginPath();ctx.arc(...item.puck,14,0,2*Math.PI);ctx.stroke();
+        }
+        $("choose-start").disabled=$("choose-release").disabled=false;
+        $("event-note").textContent="第 "+end+" 幀 · "+windowData.seconds.toFixed(3)+" 秒"+
+          (!item.d1?" · 缺 D1":"")+(!item.puck?" · 缺冰球偵測":"");
+      }).catch(()=>{if(seq===eventSeq)$("event-note").textContent="影格載入失敗"});
+    }
+  }catch(error){if(seq===eventSeq)$("event-note").textContent=error.message}
+}
+
+async function render(generate){
+  if(!result||rendering||!plans[active])return;
+  const seq=version, payload={request:result.request,index:active};
+  const note=$("image-note");
+  rendering=true;buttons();$("save-image").disabled=true;$("output").hidden=true;
+  if(editUrl)URL.revokeObjectURL(editUrl);
+  editBlob=editUrl=editInfo=null;
+  try{
+    note.textContent=generate?"核對快取或提交本機生成…":"正在合成…";
+    let job, alreadyReady=false;
+    if(generate){
+      do{
+        job=await (await api("/studio/job",payload)).json();
+        if(seq!==version)return;
+        if(!payload.id && job.state==="ready")alreadyReady=true;
+        payload.id=job.id;
+        if(job.state==="ready")break;
+        if(!["queued","running"].includes(job.state))throw Error(job.error||"工作中止");
+        note.textContent="正在重繪 · "+job.id.slice(0,8);
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }while(seq===version);
+      if(seq!==version)return;
+    }
+    const blob=await (await api(generate?"/studio/image":"/studio/preview",payload)).blob();
+    if(seq!==version)return;
+    editUrl=URL.createObjectURL(blob);editBlob=blob;editKind=generate?"redraw":"preview";
+    editInfo={kind:editKind,plan_index:active,target_m:result.plans[active].target_m,job,
+      cached:generate && (alreadyReady || job.provenance!=="new_generation"),
+      contact_status:generate?"not_verified":"composite_anchor"};
+    $("output").src=editUrl;$("output").hidden=false;$("save-image").disabled=false;
+    note.textContent="方案 "+"AB"[active]+" · "+(generate?
+      (editInfo.cached?"既有重繪":"姿態重繪")+" · seed "+job.seed+" · 冰刀待核對":"OpenCV 合成預覽");
+  }catch(error){if(seq===version)note.textContent=error.message}
+  finally{if(seq===version){rendering=false;$("preview").disabled=$("generate").disabled=false}}
+}
+
 async function init(){
   info=await (await api("/info")).json();await rink.decode();
   $("source").textContent=info.video+" · "+info.frames.length+" 幀 · "+info.fps.toFixed(2)+" fps";
   $("examples").hidden=$("example").hidden=!info.examples.length;
-  for(const entry of info.examples)$("examples").add(new Option("第 "+entry.frame+" 幀",entry.frame));
+  for(const entry of info.examples)$("examples").add(new Option("第 "+entry.frame+" 幀"+(entry.studio?" · 成圖":""),entry.frame));
   $("example").onclick=()=>{
     const entry=info.examples[$("examples").selectedIndex];
     return load(entry.frame,structuredClone(entry));
@@ -199,7 +329,7 @@ async function init(){
   for(const button of document.querySelectorAll("[data-mode]"))button.onclick=()=>tool(button.dataset.mode);
   $("finish").onclick=()=>{if(polygon.length<3)return status("保護區至少三點",true);polygons.push(polygon);polygon=[];refresh()};
   $("clear").onclick=()=>{
-    if(mode==="puck")puck=null;
+    if(mode==="puck"){puck=null;useHint=false;$("puck-suggestion").hidden=!hint}
     if(mode==="posts")posts=[];
     if(mode==="foot"){foot=actor?.foot;$("confirmed").checked=false}
     if(mode==="protect"){if(polygon.length)polygon=[];else polygons.pop()}
@@ -215,7 +345,7 @@ async function init(){
       return;
     }
     if(mode==="foot"){foot=[x,y];$("confirmed").checked=false;$("time-ok").checked=false}
-    if(mode==="puck"){puck=[x,y];$("shot").checked=false}
+    if(mode==="puck"){puck=[x,y];useHint=false;$("puck-suggestion").hidden=true;$("shot").checked=false}
     if(mode==="posts"){if(posts.length===2)posts=[];posts.push([x,y]);$("shot").checked=false}
     if(mode==="protect")polygon.push([x,y]);
     refresh();
@@ -226,19 +356,33 @@ async function init(){
   for(const [i,id] of ["a","b"].entries())$(id).onclick=()=>{active=i;refresh()};
   $("reset").onclick=()=>{active=0;plans=[null,null];refresh()};
   $("discard").onclick=()=>{plans[1]=null;active=0;refresh()};
-  for(const id of ["confirmed","shot","time-ok","release","side","matrix"])$(id).oninput=()=>{
-    if(id==="matrix")$("confirmed").checked=false;
-    if(["matrix","confirmed","release"].includes(id))$("time-ok").checked=false;
+  for(const id of ["confirmed","shot","time-ok","release","release-from","side","matrix"])$(id).oninput=()=>{
+    if(id==="matrix"){$("confirmed").checked=false;origin=null;$("transfer").disabled=false;$("flow-note").textContent=""}
+    if(["matrix","confirmed","release","release-from"].includes(id))$("time-ok").checked=false;
     if(["side","matrix"].includes(id))$("shot").checked=false;
     refresh();
   };
   $("restore").onclick=()=>{$("matrix").value=row.image_to_ice?JSON.stringify(row.image_to_ice):"";$("matrix").oninput()};
-  $("peek").onclick=()=>{
-    const n=Number($("release").value);
-    if(!Number.isInteger(n)||n<=row.frame||n>info.end)return status("請輸入片段內較晚的幀號",true);
-    $("future").src="/frame/"+n;$("modal").showModal();
+  $("peek").onclick=()=>inspectRelease(Number($("release").value||row.frame+1));
+  $("choose-start").onclick=()=>{
+    $("release-from").value=eventIndex;$("release-from").oninput();
+    $("event-note").textContent="已選最早幀 "+eventIndex+"，請再選出手上限。";
   };
-  $("report").onclick=()=>{if(result)download("review.json",new Blob([JSON.stringify({...result,active,preparation_s:(performance.now()-since)/1000},null,2)],{type:"application/json"}))};
+  $("earlier").onclick=()=>inspectRelease(eventIndex-1);
+  $("later").onclick=()=>inspectRelease(eventIndex+1);
+  $("modal").onclose=()=>eventSeq++;
+  $("choose-release").onclick=()=>{
+    $("release").value=eventIndex;$("release").oninput();$("modal").close();
+  };
+  $("use-hint").onclick=()=>{
+    if(!hint||puck)return;
+    puck=hint.point;useHint=true;$("puck-suggestion").hidden=true;$("shot").checked=false;refresh();
+  };
+  $("transfer").onclick=carry;
+  $("preview").onclick=()=>render(false);$("generate").onclick=()=>render(true);
+  $("save-image").onclick=()=>{if(editBlob)download(editKind+".png",editBlob)};
+  $("report").onclick=()=>{if(result)download("review.json",new Blob([JSON.stringify({...result,active,
+    image_comparison:editInfo,preparation_s:(performance.now()-since)/1000},null,2)],{type:"application/json"}))};
   $("movie").onclick=async()=>{
     const seq=version;busy=true;buttons();
     try{

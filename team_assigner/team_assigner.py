@@ -1,5 +1,4 @@
 from PIL import Image
-from transformers import CLIPProcessor, CLIPModel
 import cv2
 import sys
 sys.path.append("../")
@@ -12,6 +11,7 @@ class TeamAssigner:
     self.player_team_dict = {}
 
   def load_model(self):
+    from transformers import CLIPProcessor, CLIPModel
     self.model = CLIPModel.from_pretrained("patrickjohncyh/fashion-clip")
     self.processor = CLIPProcessor.from_pretrained("patrickjohncyh/fashion-clip")
 

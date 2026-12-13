@@ -16,6 +16,9 @@
 <button data-mode="protect">保護區</button><button id="finish" hidden>封閉多邊形</button>
 <button id="clear">清除此項</button></div>
 <p id="help">點球員框選取 D1。需要時用上方工具在原圖修正位置。</p>
+<div id="puck-suggestion" hidden><span id="puck-note"></span> <button id="use-hint">帶入候選</button></div>
+<div class="row" id="carry"><label>沿用此幀校正至 <input type="number" id="neighbor"></label><button id="transfer">估計鄰幀</button></div>
+<p id="flow-note" role="status"></p>
 <details><summary id="calibration">校正與標點</summary><p id="coords"></p>
 <label>影像 → 冰面 H（公尺）<textarea id="matrix" rows="4" placeholder="貼上 3 × 3 JSON 矩陣"></textarea></label>
 <button id="restore">還原自動校正</button></details>
@@ -31,12 +34,21 @@
 <div id="readout"><strong id="status" role="status"></strong><div id="cover"></div><div id="timing"></div></div>
 <details><summary>出手時間與軌跡對照</summary>
 <p id="quality"></p>
-<div class="row"><label>出手幀 <input type="number" id="release"></label><button id="peek">檢視出手幀</button></div>
+<div class="row"><label>最早幀（選填） <input type="number" id="release-from"></label><label>出手幀或上限 <input type="number" id="release"></label><button id="peek">逐幀核對</button></div>
 <label><input type="checkbox" id="time-ok"> 已確認出手時間、D1 身分和逐幀校正</label>
 <p>以原影片幀率計算直線最低平均速率。觀察值取自逐幀偵測框底點，單幀修正的 H 不會套用到整段影片。</p></details>
 <div class="row"><button id="report" disabled>案例 JSON</button><button id="png" disabled>分析圖 PNG</button><button id="movie" disabled>戰術動畫 MP4</button></div>
+<section id="studio" hidden>
+<h2>03　指定站位成圖</h2>
+<div class="row"><button id="preview">合成預覽</button><button id="generate">ComfyUI 重繪</button><button id="save-image" disabled>下載成圖</button></div>
+<p id="image-note" role="status"></p><img id="output" hidden alt="本次指定位置的球員影像">
+</section>
 </article>
 </div>
-<footer>幾何模式 · 以單人 0.45 m 半徑估算水平角度覆蓋。畫面標示假設站位，原轉播人物保留。沒有推估進球機率或移動可行性。</footer>
-<dialog id="modal"><form method="dialog"><button>關閉</button></form><img alt="出手幀核對" id="future"></dialog>
+<footer>以單人 0.45 m 半徑估算水平角度覆蓋。原鏡頭保留人物，僅已有姿態和遮罩的來源可另作重繪。沒有推估進球機率或移動可行性。</footer>
+<dialog id="modal"><form method="dialog" class="row"><h2>出手前後逐幀核對</h2><button>關閉</button></form>
+<p>點縮圖檢視原始影像。青框為選取的 D1，紅圈僅為冰球偵測候選。請核對球桿與冰球分離的時刻。</p>
+<div id="strip"></div><canvas id="future"></canvas>
+<div class="row"><button id="earlier">往前一幀</button><button id="later">往後一幀</button><button id="choose-start">設為最早幀</button><button id="choose-release">設為出手幀或上限</button><span id="event-note"></span></div>
+</dialog>
 </main></body></html>
